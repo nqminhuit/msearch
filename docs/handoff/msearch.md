@@ -1,4 +1,6 @@
-# msearch — Milestone A board
+# msearch — milestone board
+
+## Milestone A (offline synthetic demo)
 
 Approved scope: start with Phase 0 for `https://truongca.com/` and `https://www.dieuca.net/`, then build the Milestone A demo offline. No live crawl, schedules, storage publication, or deployment. Manual review of public policy/contact pages is not a crawl; no real source content may become a fixture until reuse is confirmed. The user approved the synthetic-only demo after the manual review. Both real sources remain disabled, and the real-source Milestone A criteria and live-crawl gate remain open. Use `msearch` as a provisional module path. Real crawler contact not supplied yet.
 
@@ -12,8 +14,22 @@ Approved scope: start with Phase 0 for `https://truongca.com/` and `https://www.
 | T5 Index and search | done | T5-index (retired) | `internal/index/`, `internal/search/`, `cmd/hymnindex/`, `internal/state/` (read-only opener) | T2–T4 | Committed `30a7f34`; 38 fixture relevance checks, immutable reader, integrity and no-replace builder tests passed. |
 | T6 HTML demo | done | T6-web (retired) | `cmd/hymnserve/`, `internal/web/`, `Makefile`, `README.md` | T5 | Committed `03c6c5f`; fresh committed tree passed full offline checks and fixture-to-loopback demo. |
 
+## Milestone B (offline safety work only)
+
+User approved a metadata-only target. Keep all source traffic in loopback tests; neither real site is cleared, no real source adapter or live crawler CLI mode, no schedules or deployment. Finish B1–B5 and leave the future real-source trial gate open.
+
+| Task | State | Worker | Files | Depends on | Next step / done check |
+|---|---|---|---|---|---|
+| B1 Metadata-only indexing | done | B1-metadata (retired) | `internal/config/`, `internal/sources/`, `cmd/hymncrawl/` (mode wiring), `internal/state/`, `internal/index/`, `migrations/state/` | — | `f79bba2`; offline checks and SQL smoke verify FTS title hits, no lyrics/opening/assets retained. |
+| B2 Robots policy | done | B2-robots (retired) | `internal/robots/` | — | `9718b55`; pure fixture tests cover groups, precedence, escapes, conservative status and bounded parser work. |
+| B3 Durable budgets and revisits | done | B3-state (retired) | `internal/state/`, `migrations/state/` | B1 | `5c32246`; atomic host budget admission, reopen and concurrency, due/outcome and atomic extraction tests passed. |
+| B4 Bounded HTTP | done | B4-fetch (retired) | `internal/crawl/`, `internal/state/` (monotonic spacing extension) | B2, B3 | `6285fc5`; mock/loopback tests for robots/hop budgets, safe dial, gzip and cancellation; durable completion-based pacing verified. |
+| B5 Integrated loopback trial | done | B5-loopback (retired) | `internal/crawl/`, `README.md` | B1–B4 | `a3a8cdc`; `TestLoopbackCrawlResumes` verifies 304, parser drift, and 429 with restart and resume. Fresh tree checks passed. |
+
 ## Conductor handoff
 
 The approved synthetic-only Milestone A demo is complete. Phase 0 manual policy review used seven public requests and did not crawl or collect any fixtures. All implementation tasks are committed and workers retired. From a fresh copy of the committed tree, `GOPROXY=off GOTOOLCHAIN=local make fmt-check vet test test-race build` and `go mod tidy -diff` passed. The loopback smoke verified 14 fixture records, both `duc me` and `Đức Mẹ` returning `Mảnh Trăng Dành Đức Mẹ`, malformed input returning 400, missing-index liveness and 503 readiness/search, and clean shutdown. See `README.md` to reproduce.
 
-Real-source Phase 0 and the source-specific part of Milestone A remain unmet. No crawler access, real fixture import, live trial, scheduling, or deployment was implemented or enabled. Next: obtain documented permission and authorized fixtures for one source, confirm attribution and a monitored crawler contact/removal process, and validate its adapter offline before starting the Milestone B fetcher and live-trial gates.
+The approved offline part of Milestone B is also complete. All tasks are committed and workers retired. On a fresh copy of `a3a8cdc`, `GOPROXY=off GOTOOLCHAIN=local make fmt-check vet test test-race build`, `go mod tidy -diff`, and uncached `TestLoopbackCrawlResumes` passed. A fresh metadata-only index served `duc me`; SQL checks found no stored/indexed opening lines, lyrics, or asset links. The crawl package is not linked into `hymncrawl`. See `README.md` for commands.
+
+Real-source Phase 0, the source-specific part of Milestone A, and the authorized live Milestone B trial remain unmet. Neither candidate was contacted during B1–B5. No real adapter, live CLI wiring, discovery, scheduling, automation, or deployment. Next: obtain documented metadata/fixture clearance for one source, scope exact origin/paths, attribution and removal process, and supply a real monitored crawler contact. Validate the authorized adapter offline, then plan live wiring and one capped 3–5-request trial. Keep automated crawling off until separately approved.
