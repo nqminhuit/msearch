@@ -1,0 +1,38 @@
+# Authored offline; no source policies were downloaded.
+Sitemap: https://global.example.invalid/one.xml
+Disallow: /outside
+
+User-agent: *
+Disallow: /wildcard
+Disallow: /from-star-first
+Crawl-delay: 20
+
+User-agent: unrelated
+User-agent: MSEARCH
+# Neither extensions nor blank lines delimit the header.
+Sitemap: https://unrelated.example.invalid/two.xml
+
+User-agent: coagent
+Crawl-delay: 1.0000000001
+DiSaLLoW : /private  # main restriction
+Allow: /private/share
+Disallow: /from-exact-first
+Disallow:
+Allow:  # no effect
+
+User-agent: msearch
+Crawl-delay: 0.5
+Disallow: /from-exact-second
+Allow: /private/tie
+Disallow: /private/tie
+Disallow: /private/share/secret
+
+User-agent: *
+Disallow: /from-star-second
+
+User-agent: msearch-bot
+Disallow: /other-agent
+Sitemap: https://other.example.invalid/three.xml
+
+User-agent: Empty
+Disallow:

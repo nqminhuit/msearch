@@ -1,0 +1,22 @@
+# Authored offline; explicit wildcard/escape cases.
+User-agent: MSearch
+Disallow: /reports/*.pdf$
+Disallow: /tag/*/a*b$ # only when every segment fits in order
+Disallow: /mid$dle
+Disallow: /Case
+Disallow: /viet/Việt
+Disallow: /en/%63af%c3%a9
+Disallow: /normalized/%62
+Allow: /normalized/b
+Disallow: /sep%2Fpart$
+Disallow: /question%3fvalue$
+Disallow: /mark/%2A$
+Disallow: /mark/%24$
+Disallow: /hash%23code
+Disallow: /signed?key=%61&verify=on$
+Disallow: /plus?value=%2B$
+Disallow: /empty-query?$
+Disallow: /end$
+Disallow: /escape-unit/*A$
+Disallow: /double/*ab*ab$
+Disallow: /robots.txt
