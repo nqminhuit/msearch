@@ -1,0 +1,9 @@
+{
+  "sources": [
+    {
+      "id": "synthetic",
+      "origin": "https://synthetic.invalid",
+      "lyric_mode": "synthetic"
+    }
+  ]
+}
