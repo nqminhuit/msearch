@@ -189,6 +189,27 @@ func (s *Store) AdmitRequest(ctx context.Context, runID, requestURL string, now 
 	return Admission{Allowed: true}, nil
 }
 
+// ExtendHostSpacing monotonically extends the host-wide spacing gate without
+// debiting a request or changing a pause. This lets the fetcher persist a
+// longer delay learned from a just-completed robots request.
+func (s *Store) ExtendHostSpacing(ctx context.Context, requestURL string, next time.Time) error {
+	host, err := requestHostname(requestURL)
+	if err != nil {
+		return err
+	}
+	if !validTime(next) {
+		return errors.New("state: invalid host spacing time")
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO request_hosts (hostname, next_allowed_ms) VALUES (?, ?)
+		ON CONFLICT(hostname) DO UPDATE SET next_allowed_ms = excluded.next_allowed_ms
+		WHERE request_hosts.next_allowed_ms IS NULL OR request_hosts.next_allowed_ms < excluded.next_allowed_ms`,
+		host, ceilMillis(next))
+	if err != nil {
+		return fmt.Errorf("state: extend host spacing: %w", err)
+	}
+	return nil
+}
+
 // PauseHost extends the host-wide pause to at least until, without shortening
 // an existing pause or touching request counts. It persists across runs.
 func (s *Store) PauseHost(ctx context.Context, requestURL string, until time.Time) error {

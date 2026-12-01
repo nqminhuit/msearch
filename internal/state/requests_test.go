@@ -91,6 +91,36 @@ func TestRequestAccountingAndMonotonicHostGatesSurviveReopen(t *testing.T) {
 	}
 }
 
+func TestExtendHostSpacingSurvivesReopenWithoutDebitingOrShorteningPause(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	s := openTestStore(t, path)
+	now := unixTime(100)
+	startTestRun(t, s, "r", now)
+	const robotsURL = "https://offline.invalid/robots.txt"
+	const contentURL = "http://OFFLINE.invalid.:8080/hymns/a"
+	limits := RequestLimits{PerRun: 2, PerHostPerRun: 2, PerHostPerDay: 2, Spacing: time.Second}
+	checkAdmission(t, s, "r", robotsURL, now, limits, "", time.Time{})
+	pause := now.Add(5 * time.Second)
+	if err := s.PauseHost(t.Context(), robotsURL, pause); err != nil {
+		t.Fatal(err)
+	}
+	spacing := now.Add(10*time.Second + time.Nanosecond)
+	for _, until := range []time.Time{spacing, now.Add(time.Second)} {
+		if err := s.ExtendHostSpacing(t.Context(), contentURL, until); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTestStore(t, path)
+	next := spacing.Truncate(time.Millisecond).Add(time.Millisecond)
+	checkAdmission(t, s, "r", contentURL, now, limits, DenialHostPaused, next)
+	checkAdmission(t, s, "r", contentURL, pause, limits, DenialHostSpacing, next)
+	checkAdmission(t, s, "r", contentURL, next, limits, "", time.Time{})
+	checkAdmission(t, s, "r", contentURL, next.Add(time.Second), limits, DenialRunLimit, time.Time{})
+}
+
 func TestConcurrentAdmissionsAcrossStoreHandles(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
