@@ -11,4 +11,6 @@ After `state.Store.StartRun`, construct one `Fetcher` for the run and share it a
 
 `Result.URL` is the canonical URL of the last observed content response. On an error, it may be a preceding redirect; do not treat an errored result as a successful fetch. For a future conditional GET, pass the prior validators **and** their exact `Result.URL` identity. Validators are only sent on a matching hop, and a 304 has no body. Inspect `AdmissionError` for durable gates and `RobotsError` for unavailable policy and review decisions.
 
+`revisitOne` is a private, pinned-fixture-only handoff from the hymn queue to the fetcher and state. It processes at most one due row. A parsed 200 commits the extraction, validators, and next visit together; a conditional 304 and recorded failures update only fetch history. A parser version change forces an unconditional GET. Redirect results for a different page are not indexed and do not replace saved validators. Gate denials and errors without a content response leave the URL state unchanged. This is not a scheduler or a concurrent work claim.
+
 All HTTP tests stay on explicitly pinned loopback listeners or in-memory connections. Public-address examples are test inputs for pure or fake dial checks. No real source validation was performed.

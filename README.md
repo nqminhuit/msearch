@@ -2,7 +2,7 @@
 
 This demo imports 14 invented Vietnamese hymn fixtures, builds a read-only SQLite FTS5 search snapshot, and serves a small local HTML interface. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. Search displays the original Vietnamese title, credits, and opening line, not the full lyrics. Synthetic page and asset addresses are shown only as text.
 
-There is no source-site fetcher, live crawl mode, scheduled crawl, external browser resource, or JSON API. The importer reads only local synthetic HTML; the web server reads only a built snapshot.
+The public CLI is fixture-only: the importer reads local invented HTML, the index builder accepts only that synthetic corpus, and the web server reads only a built snapshot. There is no live crawl mode, scheduled crawl, external browser resource, or JSON API.
 
 ## Build and check offline
 
@@ -49,6 +49,38 @@ When done, stop the server with **Ctrl+C** in the first terminal, then remove th
 rm -rf -- "${demo:?missing demo workspace}"
 ```
 
+## Import fixtures in metadata-only mode
+
+The example config uses `"lyric_mode": "synthetic"`. To keep titles, alternate titles, credits and categories but exclude opening lines, lyrics and asset links from both state and search, use `"metadata-only"`. This still uses the invented fixtures: `id` must be `synthetic` and `origin` a canonical HTTPS `.invalid` origin. The origin is an identifier, not a network destination for the importer.
+
+From the repository root, after `make build`:
+
+```sh
+meta=$(mktemp -d)
+cat > "$meta/sources.json" <<'EOF'
+{
+  "sources": [
+    {"id": "synthetic", "origin": "https://synthetic.invalid", "lyric_mode": "metadata-only"}
+  ]
+}
+EOF
+./bin/hymncrawl -config "$meta/sources.json" -fixtures testdata/sources/synthetic -state "$meta/state.sqlite" &&
+./bin/hymnindex -state "$meta/state.sqlite" -out "$meta/search.sqlite" &&
+./bin/hymnserve -index "$meta/search.sqlite" -listen 127.0.0.1:8080
+```
+
+The mode is immutable for a source in an existing state database. Use a fresh state path and a new output path; creating a metadata-only snapshot does not redact or replace an older synthetic snapshot. Stop the server with **Ctrl+C** and remove the temporary workspace when done.
+
+## Offline crawl smoke test
+
+Internal libraries provide robots policy checks, scope-checked HTTP fetching, durable request gates and a revisit queue. They are not wired into the fixture CLI. This smoke test uses an invented page on one pinned loopback listener and reopens SQLite between runs to verify conditional GET, parser failure backoff and resuming after a host pause:
+
+```sh
+GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=1 go test -tags sqlite_fts5 ./internal/crawl -run '^TestLoopbackCrawlResumes$' -count=1
+```
+
+There is no sitemap, feed or listing discovery, real-site adapter, live scheduler, or redirect indexing.
+
 ## Service behavior
 
 - `GET /` takes `q` and optional exact `source` and `category` filters (for example, `synthetic` and `Đức Mẹ`). `page` defaults to 1. Up to 20 results are shown per page, up to page 50.
@@ -56,4 +88,4 @@ rm -rf -- "${demo:?missing demo workspace}"
 - `GET /healthz` reports liveness. `GET /readyz` reports whether an index passed startup validation. With a missing or invalid snapshot, the server remains live, but readiness and search return HTTP 503. Supply a valid snapshot and restart; there is no per-request open or reload. Do not modify a snapshot while the server is using it.
 - `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. The demo has no real-source attribution or removal contact.
 
-Real-source gates are **not met**: neither reviewed candidate is approved for crawling, storing/indexing, display, or real-source test fixtures. Documented permission, attribution, and a monitored contact/removal process are still needed before any live trial. See the [source review](docs/sources.md) and [milestone gates](PLAN.md#14-implementation-order-and-completion-gates). This is not a production deployment.
+Real-source gates are **not met**: neither reviewed candidate is approved for crawling, storing/indexing, display, or real-source test fixtures. Before any live trial, document the approved scope and content-use permissions (including for metadata-only), clear representative fixtures, and establish attribution, a removal process, and a descriptive crawler user agent with a real, monitored contact. See the [source review](docs/sources.md) and [milestone gates](PLAN.md#14-implementation-order-and-completion-gates). No live crawling or deployment is included.
