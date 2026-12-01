@@ -1,0 +1,59 @@
+# msearch — offline Vietnamese hymn search
+
+This demo imports 14 invented Vietnamese hymn fixtures, builds a read-only SQLite FTS5 search snapshot, and serves a small local HTML interface. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. Search displays the original Vietnamese title, credits, and opening line, not the full lyrics. Synthetic page and asset addresses are shown only as text.
+
+There is no source-site fetcher, live crawl mode, scheduled crawl, external browser resource, or JSON API. The importer reads only local synthetic HTML; the web server reads only a built snapshot.
+
+## Build and check offline
+
+Use **Go 1.26.1**, Make, and a C toolchain for **CGO** (including a supported C compiler for `go test -race`). Make enables CGO and the `sqlite_fts5` Go build tag. Dependencies must already be in the local Go module cache. If they are not, provision them ahead of time from the Go module registry, not from any hymn site; for example, `GOTOOLCHAIN=local GOPROXY=https://proxy.golang.org go mod download` on a machine allowed to reach the Go module proxy and checksum service.
+
+From the repository root:
+
+```sh
+export GOPROXY=off GOTOOLCHAIN=local
+make fmt-check vet test test-race build
+```
+
+`make build` writes `bin/hymncrawl`, `bin/hymnindex`, and `bin/hymnserve`.
+
+## Run the demo
+
+In the first terminal, from the repository root, create a fresh workspace:
+
+```sh
+export GOPROXY=off GOTOOLCHAIN=local
+demo=$(mktemp -d)
+make crawl-dry-run WORKSPACE="$demo" &&
+make index WORKSPACE="$demo" &&
+make serve WORKSPACE="$demo"
+```
+
+`crawl-dry-run` is a local fixture import only: it writes `state.sqlite` in the selected workspace. `index` creates `search.sqlite` and will not replace an existing file. Use a new workspace for a fresh build. `serve` accepts `LISTEN=127.0.0.1:8081` or `LISTEN='[::1]:8080'` as an override; hostnames, wildcards, and non-loopback addresses are rejected. For direct CLI use, run `./bin/hymnserve -index "$demo/search.sqlite" -listen 127.0.0.1:8080` in place of `make serve`.
+
+In a second terminal, open `http://127.0.0.1:8080/` in a browser, or check the demo with a loopback-only client:
+
+```sh
+curl -q --noproxy '*' -fsS http://127.0.0.1:8080/healthz
+curl -q --noproxy '*' -fsS http://127.0.0.1:8080/readyz
+curl -q --noproxy '*' -fsS http://127.0.0.1:8080/about
+curl -q --noproxy '*' -fsS 'http://127.0.0.1:8080/?q=duc+me' |
+  grep -F 'Mảnh Trăng Dành Đức Mẹ'
+curl -q --noproxy '*' -fsSG --data-urlencode 'q=Đức Mẹ' http://127.0.0.1:8080/ |
+  grep -F 'Mảnh Trăng Dành Đức Mẹ'
+```
+
+When done, stop the server with **Ctrl+C** in the first terminal, then remove that fresh workspace there:
+
+```sh
+rm -rf -- "${demo:?missing demo workspace}"
+```
+
+## Service behavior
+
+- `GET /` takes `q` and optional exact `source` and `category` filters (for example, `synthetic` and `Đức Mẹ`). `page` defaults to 1. Up to 20 results are shown per page, up to page 50.
+- The raw query string is limited to 4 KiB, and search terms to 200 characters and 12 normalized words. Malformed input gets a friendly HTTP 400. At most four searches are admitted at a time; overload returns 503 immediately. The one-second search deadline includes SQLite connection wait; a timeout returns 504. The server does not log raw queries.
+- `GET /healthz` reports liveness. `GET /readyz` reports whether an index passed startup validation. With a missing or invalid snapshot, the server remains live, but readiness and search return HTTP 503. Supply a valid snapshot and restart; there is no per-request open or reload. Do not modify a snapshot while the server is using it.
+- `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. The demo has no real-source attribution or removal contact.
+
+Real-source gates are **not met**: neither reviewed candidate is approved for crawling, storing/indexing, display, or real-source test fixtures. Documented permission, attribution, and a monitored contact/removal process are still needed before any live trial. See the [source review](docs/sources.md) and [milestone gates](PLAN.md#14-implementation-order-and-completion-gates). This is not a production deployment.

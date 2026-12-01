@@ -1,0 +1,82 @@
+{{define "header" -}}
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tìm thánh ca — bản thử nghiệm</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <nav><a href="/">Tìm kiếm</a> · <a href="/about">Giới thiệu</a></nav>
+  </header>
+  <main>
+{{- end}}
+{{define "footer" -}}
+  </main>
+</body>
+</html>
+{{- end}}
+
+{{define "search" -}}
+{{template "header"}}
+<h1>Tìm thánh ca</h1>
+<p>Bản thử nghiệm ngoại tuyến với dữ liệu hư cấu. Có thể tìm có dấu hoặc không dấu.</p>
+<form action="/" method="get" role="search">
+  <label>Từ khóa <input name="q" value="{{.Query.Text}}" maxlength="200"></label>
+  <label>Nguồn (tùy chọn) <input name="source" value="{{.Query.Source}}" maxlength="200"></label>
+  <label>Chủ đề (tùy chọn) <input name="category" value="{{.Query.Category}}" maxlength="200"></label>
+  <button type="submit">Tìm kiếm</button>
+</form>
+{{if .Notice}}<p role="alert">{{.Notice}}</p>{{end}}
+{{if .Searched}}
+  {{if .Page.Results}}
+    <h2>Kết quả (trang {{.Page.Page}})</h2>
+    <ol class="results">
+    {{range .Page.Results}}
+      <li>
+        <h3>{{.Title}}</h3>
+        {{if .Composer}}<p>Nhạc: {{.Composer}}</p>{{end}}
+        {{if .Lyricist}}<p>Lời: {{.Lyricist}}</p>{{end}}
+        {{if .OpeningLine}}<p>Câu mở đầu: {{.OpeningLine}}</p>{{end}}
+        {{if .Categories}}<p>Chủ đề: {{range $i, $category := .Categories}}{{if $i}}, {{end}}{{$category}}{{end}}</p>{{end}}
+        <p>Nguồn: {{.SourceID}} — <span class="address">{{.URL}}</span></p>
+        {{if .Assets}}
+          <ul>
+          {{range .Assets}}
+            <li>{{if .Label}}{{.Label}}{{else}}{{.Type}}{{end}} — <span class="address">{{.URL}}</span></li>
+          {{end}}
+          </ul>
+        {{end}}
+      </li>
+    {{end}}
+    </ol>
+  {{else}}<p>Không tìm thấy kết quả trên trang {{.Page.Page}}.</p>{{end}}
+  {{if or .Prev .Next}}
+    <nav aria-label="Trang kết quả">
+      {{if .Prev}}<a rel="prev" href="{{.Prev}}">Trang trước</a>{{end}}
+      {{if .Next}}<a rel="next" href="{{.Next}}">Trang sau</a>{{end}}
+    </nav>
+  {{end}}
+{{end}}
+{{template "footer"}}
+{{- end}}
+
+{{define "about" -}}
+{{template "header"}}
+<h1>Giới thiệu</h1>
+<p>Đây là bản thử nghiệm ngoại tuyến. Bài hát, tên tác giả, trang nguồn và tài liệu đều do dự án tạo ra để thử nghiệm, không phải dữ liệu từ một trang web thật.</p>
+<p>Địa chỉ nguồn và tài liệu chỉ hiển thị dưới dạng văn bản. Không có thông tin ghi công nguồn thật hoặc địa chỉ liên hệ/gỡ bỏ cho bản thử nghiệm này.</p>
+{{if .Ready}}
+<h2>Chỉ mục đang dùng</h2>
+<dl>
+  <dt>Thời điểm tạo (UTC)</dt><dd><time datetime="{{.BuiltAt}}">{{.BuiltAt}}</time></dd>
+  <dt>Số bài</dt><dd>{{.Meta.DocumentCount}}</dd>
+  <dt>Nguồn hư cấu</dt><dd class="address">{{.Meta.SourceOrigin}}</dd>
+  <dt>Mã nội dung</dt><dd class="address">{{.Meta.ContentID}}</dd>
+</dl>
+<p>Thời điểm trên là lúc tạo chỉ mục cục bộ, không phải thời điểm cập nhật của nguồn.</p>
+{{else}}<p>Chưa có chỉ mục tìm kiếm hợp lệ.</p>{{end}}
+{{template "footer"}}
+{{- end}}
