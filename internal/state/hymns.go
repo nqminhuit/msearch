@@ -114,30 +114,37 @@ func (s *Store) UpsertHymn(ctx context.Context, h Hymn) error {
 		return fmt.Errorf("state: begin hymn transaction: %w", err)
 	}
 	defer tx.Rollback()
+	if _, err := upsertHymn(ctx, tx, h, time.Now().Unix()); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("state: commit hymn: %w", err)
+	}
+	return nil
+}
 
+func upsertHymn(ctx context.Context, tx *sql.Tx, h Hymn, now int64) (int64, error) {
 	var mode config.LyricMode
 	if err := tx.QueryRowContext(ctx, `SELECT lyric_mode FROM sources WHERE id = ?`, h.SourceID).Scan(&mode); err != nil {
-		return fmt.Errorf("state: read hymn source policy: %w", err)
+		return 0, fmt.Errorf("state: read hymn source policy: %w", err)
 	}
 	switch mode {
 	case config.LyricModeMetadataOnly:
 		h.OpeningLine, h.Lyrics, h.Assets = "", "", nil
 	case config.LyricModeSynthetic:
 	default:
-		return errors.New("state: invalid stored source lyric mode")
+		return 0, errors.New("state: invalid stored source lyric mode")
 	}
 	if h.Language == "" {
 		h.Language = "vi"
 	}
 	if err := h.validate(); err != nil {
-		return err
+		return 0, err
 	}
 	categories, assets, hash, err := encodeContent(h)
 	if err != nil {
-		return fmt.Errorf("state: encode hymn content: %w", err)
+		return 0, fmt.Errorf("state: encode hymn content: %w", err)
 	}
-
-	now := time.Now().Unix()
 	var urlID int64
 	err = tx.QueryRowContext(ctx, `
 		INSERT INTO urls (source_id, url, kind, discovered_at, next_fetch_at, content_hash, status)
@@ -148,10 +155,10 @@ func (s *Store) UpsertHymn(ctx context.Context, h Hymn) error {
 		WHERE urls.source_id = excluded.source_id AND urls.kind = excluded.kind
 		RETURNING id`, h.SourceID, h.URL, now, hash).Scan(&urlID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("state: hymn URL already belongs to another source or kind")
+		return 0, errors.New("state: hymn URL already belongs to another source or kind")
 	}
 	if err != nil {
-		return fmt.Errorf("state: upsert hymn URL: %w", err)
+		return 0, fmt.Errorf("state: upsert hymn URL: %w", err)
 	}
 
 	_, err = tx.ExecContext(ctx, `
@@ -170,12 +177,9 @@ func (s *Store) UpsertHymn(ctx context.Context, h Hymn) error {
 		urlID, h.Title, h.AlternateTitles, h.Composer, h.Lyricist, h.OpeningLine, h.Lyrics,
 		categories, assets, h.Language, hash, h.ParserVersion, now, now)
 	if err != nil {
-		return fmt.Errorf("state: upsert hymn content: %w", err)
+		return 0, fmt.Errorf("state: upsert hymn content: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("state: commit hymn: %w", err)
-	}
-	return nil
+	return urlID, nil
 }
 
 // ReadActiveHymns returns a consistent committed snapshot of active hymn URLs

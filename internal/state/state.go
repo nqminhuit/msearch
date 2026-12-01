@@ -42,8 +42,8 @@ func Open(ctx context.Context, path string) (*Store, error) {
 }
 
 // OpenReadOnly opens an existing state database without creating or migrating
-// it. It supports the current schema and the original synthetic-only schema,
-// and reads committed state even if another process is still writing.
+// it. It supports the hymn index view of all supported schema versions and
+// reads committed state even if another process is still writing.
 func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 	db, err := openDBWithOptions(path, "mode=ro&_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
@@ -63,7 +63,7 @@ func readOnlyVersion(ctx context.Context, reader interface {
 	if err := reader.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return 0, err
 	}
-	if version != legacySyntheticVersion && version != len(statemigrations.Scripts()) {
+	if version < legacySyntheticVersion || version > len(statemigrations.Scripts()) {
 		return 0, fmt.Errorf("unsupported schema version %d", version)
 	}
 	return version, nil

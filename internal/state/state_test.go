@@ -133,8 +133,9 @@ func TestSchemaAndForeignKeysOnFreshConnections(t *testing.T) {
 		t.Fatalf("user_version = %d", got)
 	}
 	if got := integer(t, s.db, `SELECT count(*) FROM sqlite_master WHERE type = 'table'
-		AND name IN ('sources', 'urls', 'hymns', 'robots_cache', 'crawl_runs')`); got != 5 {
-		t.Fatalf("found %d of the 5 state tables", got)
+		AND name IN ('sources', 'urls', 'hymns', 'robots_cache', 'crawl_runs',
+			'request_hosts', 'run_host_requests', 'day_host_requests')`); got != 8 {
+		t.Fatalf("found %d of the 8 state tables", got)
 	}
 	for name, cols := range map[string]string{
 		"urls_next_fetch_at_id":        "next_fetch_at,id",
@@ -158,6 +159,8 @@ func TestSchemaAndForeignKeysOnFreshConnections(t *testing.T) {
 		 VALUES ('no-parent', 'https://offline.invalid/fixture', 'hymn', 0, 0, 'active')`,
 		`INSERT INTO hymns (url_id, title, content_hash, parser_version, extracted_at, updated_at)
 		 VALUES (42, 'Synthetic', 'hash', 'test-v1', 0, 0)`,
+		`INSERT INTO run_host_requests (run_id, hostname, request_count)
+		 VALUES ('no-run', 'offline.invalid', 1)`,
 	} {
 		_, err := s.db.ExecContext(t.Context(), stmt)
 		var sqliteErr sqlite3.Error

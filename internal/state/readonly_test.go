@@ -8,6 +8,9 @@ import (
 	"testing"
 
 	"github.com/mattn/go-sqlite3"
+
+	"msearch/internal/config"
+	statemigrations "msearch/migrations/state"
 )
 
 func TestOpenReadOnlyRequiresExistingCurrentSchema(t *testing.T) {
@@ -33,6 +36,49 @@ func TestOpenReadOnlyRequiresExistingCurrentSchema(t *testing.T) {
 		if n := integer(t, db, `SELECT count(*) FROM sqlite_master`); n != 0 {
 			t.Fatalf("read-only open created %d schema objects", n)
 		}
+	}
+}
+
+func TestReadOnlyVersionTwoBeforeAndAfterUpgrade(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "v2.sqlite")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(ctx, db, statemigrations.Scripts()[:2]); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{db: db}
+	src := syntheticSource
+	src.LyricMode = config.LyricModeMetadataOnly
+	addSource(t, s, src)
+	h := fixtureHymn()
+	if err := s.UpsertHymn(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `UPDATE urls SET last_fetch_at = 100, last_success_at = 100,
+		next_fetch_at = 200, http_status = 200, etag = '"v2"';`)
+	exec(t, db, `UPDATE hymns SET opening_line = 'out-of-band fixture'`)
+	r, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	before := oneHymn(t, r)
+	if before.LyricMode != config.LyricModeMetadataOnly || before.OpeningLine != "" || before.Lyrics != "" || len(before.Assets) != 0 {
+		t.Fatalf("v2 metadata-only read leaked excluded content: %+v", before)
+	}
+	if got := integer(t, db, `PRAGMA user_version`); got != 2 {
+		t.Fatalf("read-only open changed schema to %d", got)
+	}
+	writer := openTestStore(t, path)
+	assertHymnEqual(t, oneHymn(t, r), before)
+	u := mustURL(t, writer, h.URL)
+	if u.ETag != `"v2"` || u.LastFetchAt.Unix() != 100 || u.LastSuccessAt.Unix() != 100 || u.NextFetchAt.Unix() != 200 ||
+		u.LastFetchKind != "" || u.HTTPStatus != 200 {
+		t.Fatalf("v2 URL state did not survive migration: %+v", u)
 	}
 }
 
