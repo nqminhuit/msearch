@@ -37,10 +37,36 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
+// OpenReadOnly opens an existing state database without creating or migrating
+// it. It requires the current schema version and reads committed state even if
+// another process is still writing to the database.
+func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
+	db, err := openDBWithOptions(path, "mode=ro&_foreign_keys=on&_busy_timeout=5000")
+	if err != nil {
+		return nil, err
+	}
+	var version int
+	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
+	if err == nil {
+		if want := len(statemigrations.Scripts()); version != want {
+			err = fmt.Errorf("unsupported schema version %d (requires %d)", version, want)
+		}
+	}
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("state: open read-only database: %w", err)
+	}
+	return &Store{db: db}, nil
+}
+
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
 func openDB(path string) (*sql.DB, error) {
+	return openDBWithOptions(path, "_foreign_keys=on&_txlock=immediate&_busy_timeout=5000")
+}
+
+func openDBWithOptions(path, options string) (*sql.DB, error) {
 	if path == "" || strings.ContainsRune(path, 0) {
 		return nil, errors.New("state: invalid database filename")
 	}
@@ -52,7 +78,7 @@ func openDB(path string) (*sql.DB, error) {
 	if !strings.HasPrefix(uriPath, "/") {
 		uriPath = "/" + uriPath // Local Windows drive path.
 	}
-	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: "_foreign_keys=on&_txlock=immediate&_busy_timeout=5000"}
+	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: options}
 	db, err := sql.Open("sqlite3", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("state: open database: %w", err)
