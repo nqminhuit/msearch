@@ -3,7 +3,10 @@ package state
 import (
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"msearch/internal/config"
 )
 
 var syntheticSource = Source{
@@ -74,6 +77,92 @@ func TestUpsertHymnRoundTrip(t *testing.T) {
 	first.OpeningLine, first.ContentHash = h.OpeningLine, changed.ContentHash
 	first.ExtractedAt, first.UpdatedAt = changed.ExtractedAt, changed.UpdatedAt
 	assertHymnEqual(t, changed, first)
+}
+
+func TestMetadataOnlyStripsBeforeValidationAndHash(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	s := openTestStore(t, path)
+	src := syntheticSource
+	src.LyricMode = config.LyricModeMetadataOnly
+	addSource(t, s, src)
+	h := fixtureHymn()
+	h.OpeningLine, h.Lyrics = "opening\x00", "lyrics\xff"
+	h.Assets = []Asset{{URL: "javascript:invalid", Type: "invalid-audio"}}
+	if err := s.UpsertHymn(ctx, h); err != nil {
+		t.Fatalf("discarded fields must not affect validation: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = openTestStore(t, path)
+	row := oneHymn(t, s)
+	clean := h
+	clean.OpeningLine, clean.Lyrics, clean.Assets = "", "", []Asset{}
+	_, _, hash, err := encodeContent(clean)
+	if err != nil || row.ContentHash != hash || row.LyricMode != src.LyricMode || !reflect.DeepEqual(row.Hymn, clean) {
+		t.Fatalf("metadata-only round trip has wrong policy, content, or hash: %+v, %v", row, err)
+	}
+	if n := integer(t, s.db, `SELECT count(*) FROM hymns AS h JOIN urls AS u ON h.url_id = u.id
+		WHERE h.opening_line = '' AND h.lyrics = '' AND h.assets_json = '[]' AND h.content_hash = u.content_hash`); n != 1 {
+		t.Fatal("excluded fields or inconsistent hashes in persisted state")
+	}
+	exec(t, s.db, `UPDATE hymns SET extracted_at = 1, updated_at = 2`)
+	row.ExtractedAt, row.UpdatedAt = 1, 2
+	h.OpeningLine, h.Lyrics, h.Assets = "new opening", "new lyrics", fixtureHymn().Assets
+	if err := s.UpsertHymn(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	assertHymnEqual(t, oneHymn(t, s), row)
+}
+
+func TestSourceLyricModeIsImmutable(t *testing.T) {
+	for _, mode := range []config.LyricMode{config.LyricModeSynthetic, config.LyricModeMetadataOnly} {
+		t.Run(string(mode), func(t *testing.T) {
+			ctx := t.Context()
+			s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+			src := syntheticSource
+			src.LyricMode = mode
+			addSource(t, s, src)
+			if err := s.UpsertHymn(ctx, fixtureHymn()); err != nil {
+				t.Fatal(err)
+			}
+			before := oneHymn(t, s)
+			src.Enabled = false // Inactive data must not be reclassified either.
+			addSource(t, s, src)
+			changed := src
+			changed.Enabled = true
+			changed.ConfigHash = "new-hash"
+			for _, target := range []config.LyricMode{config.LyricModeSynthetic, config.LyricModeMetadataOnly, ""} {
+				if target == mode || target == "" && mode == config.LyricModeSynthetic {
+					continue
+				}
+				changed.LyricMode = target
+				if err := s.UpsertSource(ctx, changed); err == nil || !strings.Contains(err.Error(), "use a new state database and snapshot") {
+					t.Fatalf("changing source mode to %q: %v", target, err)
+				}
+			}
+			target := config.LyricModeSynthetic
+			if mode == target {
+				target = config.LyricModeMetadataOnly
+			}
+			for _, stmt := range []string{
+				`UPDATE sources SET lyric_mode = ? WHERE id = 'synthetic'`,
+				`INSERT OR REPLACE INTO sources (id, origin, enabled, config_hash, lyric_mode)
+				VALUES ('synthetic', 'https://offline.invalid', 1, 'new-hash', ?)`,
+			} {
+				if _, err := s.db.ExecContext(ctx, stmt, target); err == nil || !strings.Contains(err.Error(), "source lyric_mode is immutable") {
+					t.Fatalf("direct SQL changed mode: %v", err)
+				}
+			}
+			if n := integer(t, s.db, `SELECT count(*) FROM sources WHERE enabled = 0 AND config_hash = 'fixture-config-v1'`); n != 1 {
+				t.Fatal("failed mode change modified the source")
+			}
+			src.Enabled = true
+			addSource(t, s, src)
+			assertHymnEqual(t, oneHymn(t, s), before)
+		})
+	}
 }
 
 func TestHymnUpsertRollsBackURLAndPreservesValidContent(t *testing.T) {

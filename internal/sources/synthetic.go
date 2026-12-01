@@ -23,24 +23,16 @@ const (
 	maxPageBytes  = 256 << 10
 )
 
-var (
-	originPattern = regexp.MustCompile(`^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+invalid$`)
-	slugPattern   = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
-)
-
-func syntheticOrigin(src config.Source) (*url.URL, error) {
-	if src.ID != config.SyntheticSourceID || src.LyricMode != config.LyricModeSynthetic ||
-		len(src.Origin) > len("https://")+253 || !originPattern.MatchString(src.Origin) {
-		return nil, errors.New("expected a synthetic source with an HTTPS .invalid origin")
-	}
-	return url.Parse(src.Origin)
-}
+var slugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // ParseHymn extracts a single invented page from r. slug is the local fixture's
 // stable key; no HTML URL hints can change its page URL. An error means the
 // result is unusable (including when an expected part has drifted).
 func ParseHymn(src config.Source, slug string, r io.Reader) (state.Hymn, error) {
-	page, err := syntheticOrigin(src)
+	if err := src.Validate(); err != nil {
+		return state.Hymn{}, err
+	}
+	page, err := url.Parse(src.Origin)
 	if err != nil {
 		return state.Hymn{}, err
 	}
@@ -75,13 +67,19 @@ func ParseHymn(src config.Source, slug string, r io.Reader) (state.Hymn, error) 
 	if !(layout == "folio-v1" && root.Data == "article" || layout == "card-v1" && root.Data == "main") {
 		return state.Hymn{}, errors.New("unsupported synthetic hymn layout")
 	}
+	skip := func(n *html.Node) bool {
+		return src.LyricMode == config.LyricModeMetadataOnly && excludedPart(n)
+	}
 	lyricsMode, _ := attr(root, "data-lyrics")
-	if lyricsMode != "present" && lyricsMode != "none" {
+	if src.LyricMode == config.LyricModeSynthetic && lyricsMode != "present" && lyricsMode != "none" {
 		return state.Hymn{}, errors.New("missing or invalid lyric declaration")
 	}
 
 	parts := map[string][]*html.Node{}
 	visitVisible(root, func(n *html.Node) bool {
+		if skip(n) {
+			return false
+		}
 		if field := part(layout, n); n != root && field != "" {
 			parts[field] = append(parts[field], n)
 			return false
@@ -91,15 +89,17 @@ func ParseHymn(src config.Source, slug string, r io.Reader) (state.Hymn, error) 
 	if len(parts["title"]) != 1 || parts["title"][0].Data != "h1" || len(parts["opening"]) > 1 {
 		return state.Hymn{}, errors.New("missing or repeated title, invalid title element, or repeated opening line")
 	}
-	if count := len(parts["lyrics"]); lyricsMode == "present" && count != 1 || lyricsMode == "none" && count != 0 {
-		return state.Hymn{}, errors.New("lyric block does not match lyric declaration")
+	if src.LyricMode == config.LyricModeSynthetic {
+		if count := len(parts["lyrics"]); lyricsMode == "present" && count != 1 || lyricsMode == "none" && count != 0 {
+			return state.Hymn{}, errors.New("lyric block does not match lyric declaration")
+		}
 	}
 
 	h := state.Hymn{SourceID: src.ID, URL: page.String(), ParserVersion: ParserVersion}
 	for _, field := range []string{"title", "alt", "composer", "lyricist", "opening", "lyrics", "category"} {
 		var values []string
 		for _, n := range parts[field] {
-			value := displayText(n)
+			value := displayText(n, skip)
 			if value == "" {
 				return state.Hymn{}, fmt.Errorf("empty %s field", field)
 			}
@@ -136,9 +136,27 @@ func ParseHymn(src config.Source, slug string, r io.Reader) (state.Hymn, error) 
 		if err != nil {
 			return state.Hymn{}, fmt.Errorf("asset %d: %w", i+1, err)
 		}
-		h.Assets = append(h.Assets, state.Asset{URL: link, Label: displayText(n), Type: kind})
+		h.Assets = append(h.Assets, state.Asset{URL: link, Label: displayText(n, skip), Type: kind})
 	}
 	return h, nil
+}
+
+// Skip excluded subtrees even when a marker is nested inside an allowed
+// field or shares a class attribute with an allowed marker.
+func excludedPart(n *html.Node) bool {
+	field, _ := attr(n, "data-part")
+	switch field {
+	case "opening", "lyrics", "asset":
+		return true
+	}
+	class, _ := attr(n, "class")
+	for token := range strings.FieldsSeq(class) {
+		switch token {
+		case "folio-opening", "folio-lyrics", "folio-asset":
+			return true
+		}
+	}
+	return false
 }
 
 func part(layout string, n *html.Node) string {
@@ -194,13 +212,13 @@ func visitVisible(n *html.Node, visit func(*html.Node) bool) {
 
 // displayText retains authored br line breaks and block/stanza boundaries but
 // not the incidental whitespace used to indent the HTML. No code or CSS runs.
-func displayText(n *html.Node) string {
+func displayText(n *html.Node, skip func(*html.Node) bool) string {
 	var text strings.Builder
 	var space bool
 	var endlines int
 	var collect func(*html.Node)
 	collect = func(n *html.Node) {
-		if ignored(n) {
+		if ignored(n) || skip(n) {
 			return
 		}
 		if n.Type == html.TextNode {

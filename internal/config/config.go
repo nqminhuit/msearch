@@ -15,7 +15,15 @@ const SyntheticSourceID = "synthetic"
 
 type LyricMode string
 
-const LyricModeSynthetic LyricMode = "synthetic"
+const (
+	LyricModeSynthetic    LyricMode = "synthetic"
+	LyricModeMetadataOnly LyricMode = "metadata-only"
+)
+
+// Valid reports whether m is an explicitly supported source mode.
+func (m LyricMode) Valid() bool {
+	return m == LyricModeSynthetic || m == LyricModeMetadataOnly
+}
 
 type Config struct {
 	Sources []Source `json:"sources"`
@@ -27,8 +35,22 @@ type Source struct {
 	LyricMode LyricMode `json:"lyric_mode"`
 }
 
-// Load reads a single JSON configuration. Milestone A permits only one
-// synthetic source; its reserved origin is an identifier, not a fetch target.
+// Validate enforces the offline source boundary for both JSON-loaded and
+// programmatically supplied sources. The origin is not a fetch target.
+func (src Source) Validate() error {
+	if src.ID != SyntheticSourceID {
+		return errors.New(`id must be "synthetic"`)
+	}
+	if !isSyntheticOrigin(src.Origin) {
+		return errors.New("origin must be https:// followed by a lowercase DNS name under .invalid, with no port or other URL parts")
+	}
+	if !src.LyricMode.Valid() {
+		return errors.New(`lyric_mode must be "synthetic" or "metadata-only"`)
+	}
+	return nil
+}
+
+// Load reads a single JSON configuration for one synthetic source.
 func Load(r io.Reader) (Config, error) {
 	dec := json.NewDecoder(r)
 	var rawSources []json.RawMessage
@@ -53,14 +75,8 @@ func Load(r io.Reader) (Config, error) {
 	}); err != nil {
 		return Config{}, fmt.Errorf("config: sources[0]: %w", err)
 	}
-	if src.ID != SyntheticSourceID {
-		return Config{}, errors.New(`config: sources[0].id must be "synthetic"`)
-	}
-	if !isSyntheticOrigin(src.Origin) {
-		return Config{}, errors.New("config: sources[0].origin must be https:// followed by a lowercase DNS name under .invalid, with no port or other URL parts")
-	}
-	if src.LyricMode != LyricModeSynthetic {
-		return Config{}, errors.New(`config: sources[0].lyric_mode must be "synthetic"`)
+	if err := src.Validate(); err != nil {
+		return Config{}, fmt.Errorf("config: sources[0]: %w", err)
 	}
 	return Config{Sources: []Source{src}}, nil
 }

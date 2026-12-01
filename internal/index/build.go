@@ -25,7 +25,7 @@ import (
 
 // BuilderVersion identifies the builder implementation independently of the
 // search format version.
-const BuilderVersion = "1"
+const BuilderVersion = "2"
 
 type Metadata = snapshot.Metadata
 
@@ -181,28 +181,40 @@ func prepareDocument(h state.ActiveHymn, origin string) (document, error) {
 		strings.ContainsRune(h.URL, '#') || !snapshot.SameOriginLink(h.URL, origin) {
 		return document{}, errors.New("invalid synthetic hymn provenance")
 	}
-	for _, asset := range h.Assets {
-		if !snapshot.SameOriginLink(asset.URL, origin) {
-			return document{}, errors.New("invalid synthetic asset URL")
+	// Build from an independent allowlist: only synthetic mode can contribute
+	// these fields. Don't trust state to have scrubbed them before this call.
+	var opening, lyrics string
+	assets := []state.Asset{}
+	switch h.LyricMode {
+	case config.LyricModeSynthetic:
+		opening, lyrics = h.OpeningLine, h.Lyrics
+		for _, asset := range h.Assets {
+			if !snapshot.SameOriginLink(asset.URL, origin) {
+				return document{}, errors.New("invalid synthetic asset URL")
+			}
 		}
+		assets = append(assets, h.Assets...)
+	case config.LyricModeMetadataOnly:
+	default:
+		return document{}, errors.New("invalid stored source lyric mode")
 	}
 	categories, err := json.Marshal(append([]string{}, h.Categories...))
 	if err != nil {
 		return document{}, err
 	}
-	assets, err := json.Marshal(append([]state.Asset{}, h.Assets...))
+	assetJSON, err := json.Marshal(assets)
 	if err != nil {
 		return document{}, err
 	}
 	doc := document{
 		ID: h.ID, URLID: h.URLID, SourceID: h.SourceID, URL: h.URL, Title: h.Title,
 		AlternateTitles: h.AlternateTitles, Composer: h.Composer, Lyricist: h.Lyricist,
-		Opening: h.OpeningLine, Language: h.Language, Categories: categories, Assets: assets,
+		Opening: opening, Language: h.Language, Categories: categories, Assets: assetJSON,
 		// Lyrics are indexed but not exposed for display, so a snapshot only
 		// needs the normalized lyric text.
 		Search: [5]string{
 			normalize.Text(h.Title), normalize.Text(h.AlternateTitles), normalize.Text(h.Composer + " " + h.Lyricist),
-			normalize.Text(h.OpeningLine), normalize.Text(h.Lyrics),
+			normalize.Text(opening), normalize.Text(lyrics),
 		},
 	}
 	if doc.Search[0] == "" {

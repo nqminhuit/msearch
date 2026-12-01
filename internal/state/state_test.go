@@ -11,6 +11,7 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 
+	"msearch/internal/config"
 	statemigrations "msearch/migrations/state"
 )
 
@@ -47,6 +48,67 @@ func TestMigrateRollback(t *testing.T) {
 	}
 	if got := integer(t, db, `SELECT count(*) FROM sqlite_master WHERE name = 'incomplete'`); got != 0 {
 		t.Fatalf("failed migration's table count = %d, want 0", got)
+	}
+}
+
+func TestMigrateVersionOneKeepsSyntheticContent(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "legacy.sqlite")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(ctx, db, statemigrations.Scripts()[:1]); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `INSERT INTO sources (id, origin, enabled, config_hash, paused_until)
+		VALUES ('synthetic', 'https://offline.invalid', 1, 'legacy-config', 123);
+		INSERT INTO urls (id, source_id, url, kind, discovered_at, next_fetch_at, status, content_hash)
+		VALUES (17, 'synthetic', 'https://offline.invalid/hymns/paper', 'hymn', 0, 0, 'active', 'legacy-hash');
+		INSERT INTO hymns (id, url_id, title, opening_line, lyrics, assets_json, content_hash, parser_version, extracted_at, updated_at)
+		VALUES (29, 17, 'Đèn Giấy', 'Câu mở giả', 'Lời giả lập',
+			'[{"url":"https://offline.invalid/paper.pdf","type":"score"}]', 'legacy-hash', 'legacy-parser', 1, 2);`)
+	legacyReader, err := OpenReadOnly(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacyReader.Close()
+	before := oneHymn(t, legacyReader)
+	if before.ID != 29 || before.URLID != 17 || before.LyricMode != config.LyricModeSynthetic ||
+		before.OpeningLine != "Câu mở giả" || before.Lyrics != "Lời giả lập" || len(before.Assets) != 1 {
+		t.Fatalf("unexpected legacy read: %+v", before)
+	}
+	if got := integer(t, db, `PRAGMA user_version`); got != 1 {
+		t.Fatalf("read-only open migrated legacy database to version %d", got)
+	}
+	store := openTestStore(t, path)
+	assertHymnEqual(t, oneHymn(t, store), before)
+	assertHymnEqual(t, oneHymn(t, legacyReader), before)
+	if n := integer(t, db, `SELECT count(*) FROM sources WHERE lyric_mode = 'synthetic'
+		AND paused_until = 123 AND config_hash = 'legacy-config'`); n != 1 {
+		t.Fatal("migration changed legacy source state")
+	}
+	if got := integer(t, db, `PRAGMA user_version`); got != len(statemigrations.Scripts()) {
+		t.Fatalf("legacy database upgraded to version %d", got)
+	}
+	// The existing reader must discover the new schema, not keep assuming
+	// that every row is synthetic because it was opened on a v1 file.
+	metadata := Source{ID: "other", Origin: "https://other.invalid", Enabled: true,
+		ConfigHash: "new-config", LyricMode: config.LyricModeMetadataOnly}
+	addSource(t, store, metadata)
+	h := fixtureHymn()
+	h.SourceID, h.URL = metadata.ID, metadata.Origin+"/hymns/paper"
+	if err := store.UpsertHymn(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := legacyReader.ReadActiveHymns(ctx)
+	if err != nil || len(rows) != 2 || rows[1].LyricMode != config.LyricModeMetadataOnly {
+		t.Fatalf("legacy reader missed newer schema: %+v, %v", rows, err)
+	}
+	exec(t, db, `PRAGMA user_version = 1`)
+	if rows, err := legacyReader.ReadActiveHymns(ctx); err == nil || rows != nil {
+		t.Fatalf("legacy fallback accepted inconsistent version metadata: %+v, %v", rows, err)
 	}
 }
 

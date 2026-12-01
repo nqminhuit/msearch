@@ -1,5 +1,6 @@
 // Package state stores local crawler state. It neither fetches nor extracts
-// content: callers must pass validated, permitted extraction results.
+// content. Callers validate provenance, and state enforces the persisted
+// source policy on extracted fields.
 package state
 
 import (
@@ -19,8 +20,11 @@ import (
 // Store is a local SQLite crawler-state database, with one pooled connection
 // and one writer. It is safe to use concurrently.
 type Store struct {
-	db *sql.DB
+	db       *sql.DB
+	readOnly bool
 }
+
+const legacySyntheticVersion = 1
 
 // Open opens or creates the SQLite file at path, applies pending migrations,
 // and refuses schemas newer than this binary supports. Path is always a
@@ -38,25 +42,31 @@ func Open(ctx context.Context, path string) (*Store, error) {
 }
 
 // OpenReadOnly opens an existing state database without creating or migrating
-// it. It requires the current schema version and reads committed state even if
-// another process is still writing to the database.
+// it. It supports the current schema and the original synthetic-only schema,
+// and reads committed state even if another process is still writing.
 func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 	db, err := openDBWithOptions(path, "mode=ro&_foreign_keys=on&_busy_timeout=5000")
 	if err != nil {
 		return nil, err
 	}
-	var version int
-	err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version)
-	if err == nil {
-		if want := len(statemigrations.Scripts()); version != want {
-			err = fmt.Errorf("unsupported schema version %d (requires %d)", version, want)
-		}
-	}
-	if err != nil {
+	if _, err := readOnlyVersion(ctx, db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("state: open read-only database: %w", err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, readOnly: true}, nil
+}
+
+func readOnlyVersion(ctx context.Context, reader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (int, error) {
+	var version int
+	if err := reader.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return 0, err
+	}
+	if version != legacySyntheticVersion && version != len(statemigrations.Scripts()) {
+		return 0, fmt.Errorf("unsupported schema version %d", version)
+	}
+	return version, nil
 }
 
 // Close closes the database.

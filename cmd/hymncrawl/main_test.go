@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"msearch/internal/config"
 	"msearch/internal/state"
 )
 
@@ -96,6 +97,40 @@ func TestImportReimportAndPreserveOnDrift(t *testing.T) {
 	}
 	if after := read(); !reflect.DeepEqual(first, after) {
 		t.Fatal("mismatched origin changed persisted rows")
+	}
+}
+
+func TestImporterPersistsConfiguredLyricMode(t *testing.T) {
+	ctx := t.Context()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dir := t.TempDir()
+	metadataCfg := filepath.Join(dir, "metadata.json")
+	if err := os.WriteFile(metadataCfg, []byte(`{"sources":[{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"metadata-only"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "state.sqlite")
+	importWith := func(cfg string) error {
+		return run(ctx, []string{"-config", cfg, "-fixtures", validFixtures, "-state", dbPath}, io.Discard, logger)
+	}
+	if err := importWith(metadataCfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := importWith(exampleConfig); err == nil || !strings.Contains(err.Error(), "use a new state database and snapshot") {
+		t.Fatalf("importer permitted an in-place mode change: %v", err)
+	}
+	store, err := state.OpenReadOnly(ctx, dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	hymns, err := store.ReadActiveHymns(ctx)
+	if err != nil || len(hymns) != 14 {
+		t.Fatalf("could not read persisted corpus: %d hymns, %v", len(hymns), err)
+	}
+	for _, hymn := range hymns {
+		if hymn.LyricMode != config.LyricModeMetadataOnly || hymn.OpeningLine != "" || hymn.Lyrics != "" || len(hymn.Assets) != 0 {
+			t.Fatalf("wrong stored mode or content: %+v", hymn)
+		}
 	}
 }
 

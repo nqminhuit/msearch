@@ -79,7 +79,8 @@ func run(ctx context.Context, args []string, flagOutput io.Writer, logger *slog.
 		return err
 	}
 	if err := store.UpsertSource(ctx, state.Source{
-		ID: src.ID, Origin: src.Origin, Enabled: true, ConfigHash: fmt.Sprintf("%x", sha256.Sum256(configJSON)),
+		ID: src.ID, Origin: src.Origin, LyricMode: src.LyricMode, Enabled: true,
+		ConfigHash: fmt.Sprintf("%x", sha256.Sum256(configJSON)),
 	}); err != nil {
 		return err
 	}

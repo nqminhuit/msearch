@@ -10,6 +10,15 @@ import (
 
 const syntheticSource = `{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"synthetic"}`
 
+func TestLoadMetadataOnly(t *testing.T) {
+	input := withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"metadata-only"`, 1))
+	cfg, err := config.Load(strings.NewReader(input))
+	want := config.Source{ID: config.SyntheticSourceID, Origin: "https://synthetic.invalid", LyricMode: config.LyricModeMetadataOnly}
+	if err != nil || len(cfg.Sources) != 1 || cfg.Sources[0] != want {
+		t.Fatalf("Load = %+v, %v; want [%+v]", cfg, err, want)
+	}
+}
+
 func TestLoadExample(t *testing.T) {
 	file, err := os.Open("../../config/sources.example.json")
 	if err != nil {
@@ -47,7 +56,12 @@ func TestLoadRejectsInvalidConfigs(t *testing.T) {
 		"non-synthetic ID":      withSources(strings.Replace(syntheticSource, `"id":"synthetic"`, `"id":"other"`, 1)),
 		"missing mode":          withSources(strings.Replace(syntheticSource, `,"lyric_mode":"synthetic"`, ``, 1)),
 		"wrong mode type":       withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":true`, 1)),
-		"non-synthetic mode":    withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"live"`, 1)),
+		"unknown mode":          withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"live"`, 1)),
+		"null mode":             withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":null`, 1)),
+		"empty mode":            withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":""`, 1)),
+		"mode case alias":       withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"Metadata-only"`, 1)),
+		"duplicate mode":        withSources(strings.Replace(syntheticSource, `{`, `{"lyric_mode":"metadata-only",`, 1)),
+		"metadata-only real ID": withSources(`{"id":"live","origin":"https://synthetic.invalid","lyric_mode":"metadata-only"}`),
 		"trailing value":        valid + ` {}`,
 		"trailing garbage":      valid + `!`,
 		"trailing delimiter":    valid + `,`,
@@ -89,10 +103,13 @@ func TestLoadOrigins(t *testing.T) {
 		{"https://synthetic%2einvalid", false},
 	} {
 		t.Run(tc.origin, func(t *testing.T) {
-			input := withSources(strings.Replace(syntheticSource, "https://synthetic.invalid", tc.origin, 1))
-			_, err := config.Load(strings.NewReader(input))
-			if (err == nil) != tc.valid {
-				t.Fatalf("Load(%q) error = %v; want valid=%t", input, err, tc.valid)
+			for _, mode := range []config.LyricMode{config.LyricModeSynthetic, config.LyricModeMetadataOnly} {
+				src := strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"`+string(mode)+`"`, 1)
+				input := withSources(strings.Replace(src, "https://synthetic.invalid", tc.origin, 1))
+				_, err := config.Load(strings.NewReader(input))
+				if (err == nil) != tc.valid {
+					t.Errorf("Load(%q) error = %v; want valid=%t", input, err, tc.valid)
+				}
 			}
 		})
 	}

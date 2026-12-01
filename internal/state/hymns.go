@@ -12,21 +12,34 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"msearch/internal/config"
 )
 
 // Source is the configuration persisted for a source. ID is a stable
 // caller-assigned key; ConfigHash is a nonblank, caller-computed fingerprint.
 // Origin must be an HTTP(S) scheme and authority without a path or credentials.
+// LyricMode is immutable for a source ID. For legacy Go callers only, an empty
+// mode selects synthetic; a metadata-only source must pass its mode on every
+// upsert.
 type Source struct {
 	ID         string
 	Origin     string
 	Enabled    bool
 	ConfigHash string
+	LyricMode  config.LyricMode
 }
 
 // UpsertSource inserts or updates source configuration without changing its
 // scheduling fields or stored hymns. Disabling a source hides it from reads.
+// Mode changes require a new state database and snapshot.
 func (s *Store) UpsertSource(ctx context.Context, src Source) error {
+	if src.LyricMode == "" {
+		src.LyricMode = config.LyricModeSynthetic
+	}
+	if !src.LyricMode.Valid() {
+		return errors.New("state: invalid source lyric mode")
+	}
 	if !nonblankText(src.ID) || !nonblankText(src.ConfigHash) {
 		return errors.New("state: source ID and config hash must be nonblank text")
 	}
@@ -35,10 +48,10 @@ func (s *Store) UpsertSource(ctx context.Context, src Source) error {
 		return errors.New("state: source origin must be an HTTP(S) origin with no path, credentials, query or fragment")
 	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO sources (id, origin, enabled, config_hash) VALUES (?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET
-			origin = excluded.origin, enabled = excluded.enabled, config_hash = excluded.config_hash`,
-		src.ID, src.Origin, src.Enabled, src.ConfigHash)
+		INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, enabled = excluded.enabled,
+			config_hash = excluded.config_hash, lyric_mode = excluded.lyric_mode`,
+		src.ID, src.Origin, src.Enabled, src.ConfigHash, src.LyricMode)
 	if err != nil {
 		return fmt.Errorf("state: upsert source: %w", err)
 	}
@@ -83,6 +96,7 @@ type ActiveHymn struct {
 	ID          int64
 	URLID       int64
 	Origin      string
+	LyricMode   config.LyricMode
 	ContentHash string
 	ExtractedAt int64
 	UpdatedAt   int64
@@ -91,8 +105,27 @@ type ActiveHymn struct {
 // UpsertHymn atomically stores a hymn and its URL. Exact URL text is the unique
 // page key; this operation cannot transfer it to another source or convert a
 // non-hymn URL. A successful import makes the page active unless it was already
-// explicitly blocked or disabled. No HTTP metadata is changed.
+// explicitly blocked or disabled. Metadata-only sources drop opening lines,
+// lyrics and assets before validation, hashing or writing. No HTTP metadata is
+// changed.
 func (s *Store) UpsertHymn(ctx context.Context, h Hymn) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("state: begin hymn transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var mode config.LyricMode
+	if err := tx.QueryRowContext(ctx, `SELECT lyric_mode FROM sources WHERE id = ?`, h.SourceID).Scan(&mode); err != nil {
+		return fmt.Errorf("state: read hymn source policy: %w", err)
+	}
+	switch mode {
+	case config.LyricModeMetadataOnly:
+		h.OpeningLine, h.Lyrics, h.Assets = "", "", nil
+	case config.LyricModeSynthetic:
+	default:
+		return errors.New("state: invalid stored source lyric mode")
+	}
 	if h.Language == "" {
 		h.Language = "vi"
 	}
@@ -103,11 +136,6 @@ func (s *Store) UpsertHymn(ctx context.Context, h Hymn) error {
 	if err != nil {
 		return fmt.Errorf("state: encode hymn content: %w", err)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("state: begin hymn transaction: %w", err)
-	}
-	defer tx.Rollback()
 
 	now := time.Now().Unix()
 	var urlID int64
@@ -152,12 +180,52 @@ func (s *Store) UpsertHymn(ctx context.Context, h Hymn) error {
 
 // ReadActiveHymns returns a consistent committed snapshot of active hymn URLs
 // from enabled sources, ordered by hymn ID. It materializes the small corpus
-// with one SELECT so the caller need not hold a database connection open.
+// as one result so the caller need not hold a database connection open.
 func (s *Store) ReadActiveHymns(ctx context.Context) ([]ActiveHymn, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	if !s.readOnly {
+		return readActiveHymns(ctx, s.db, false)
+	}
+	// A writer can migrate legacy state after OpenReadOnly. Inspect the
+	// version and read the rows in the same committed SQLite snapshot.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("state: begin read transaction: %w", err)
+	}
+	defer tx.Rollback()
+	version, err := readOnlyVersion(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("state: read schema version: %w", err)
+	}
+	legacy := version == legacySyntheticVersion
+	if legacy {
+		var hasModeColumn bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+			SELECT 1 FROM pragma_table_info('sources') WHERE name = 'lyric_mode')`).Scan(&hasModeColumn)
+		if err != nil {
+			return nil, fmt.Errorf("state: inspect legacy schema: %w", err)
+		}
+		if hasModeColumn {
+			return nil, errors.New("state: legacy schema version unexpectedly has explicit source lyric modes")
+		}
+	}
+	return readActiveHymns(ctx, tx, legacy)
+}
+
+func readActiveHymns(ctx context.Context, reader interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}, legacy bool) ([]ActiveHymn, error) {
+	// Do not return excluded fields even if a metadata-only row was populated
+	// outside the Store API. Only the v1 schema has an implicit mode.
+	fields := `s.lyric_mode,
+		CASE WHEN s.lyric_mode = 'synthetic' THEN h.opening_line ELSE '' END,
+		CASE WHEN s.lyric_mode = 'synthetic' THEN h.lyrics ELSE '' END,
+		CASE WHEN s.lyric_mode = 'synthetic' THEN h.assets_json ELSE '[]' END`
+	if legacy {
+		fields = `'synthetic', h.opening_line, h.lyrics, h.assets_json`
+	}
+	rows, err := reader.QueryContext(ctx, `
 		SELECT h.id, u.id, s.id, s.origin, u.url, h.title, h.alternate_titles, h.composer, h.lyricist,
-			h.opening_line, h.lyrics, h.categories_json, h.assets_json, h.language, h.content_hash,
-			h.parser_version, h.extracted_at, h.updated_at
+			`+fields+`, h.categories_json, h.language, h.content_hash, h.parser_version, h.extracted_at, h.updated_at
 		FROM hymns AS h JOIN urls AS u ON h.url_id = u.id JOIN sources AS s ON u.source_id = s.id
 		WHERE s.enabled = 1 AND u.kind = 'hymn' AND u.status = 'active'
 		ORDER BY h.id`)
@@ -171,9 +239,12 @@ func (s *Store) ReadActiveHymns(ctx context.Context) ([]ActiveHymn, error) {
 		var h ActiveHymn
 		var categories, assets string
 		if err := rows.Scan(&h.ID, &h.URLID, &h.SourceID, &h.Origin, &h.URL, &h.Title, &h.AlternateTitles,
-			&h.Composer, &h.Lyricist, &h.OpeningLine, &h.Lyrics, &categories, &assets, &h.Language,
+			&h.Composer, &h.Lyricist, &h.LyricMode, &h.OpeningLine, &h.Lyrics, &assets, &categories, &h.Language,
 			&h.ContentHash, &h.ParserVersion, &h.ExtractedAt, &h.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("state: scan active hymn: %w", err)
+		}
+		if !h.LyricMode.Valid() {
+			return nil, fmt.Errorf("state: invalid stored source lyric mode for hymn %d", h.ID)
 		}
 		if err := json.Unmarshal([]byte(categories), &h.Categories); err != nil {
 			return nil, fmt.Errorf("state: decode hymn %d categories: %w", h.ID, err)

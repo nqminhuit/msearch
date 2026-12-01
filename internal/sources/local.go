@@ -38,7 +38,7 @@ func LoadConfig(path string) (config.Config, error) {
 // names are ignored. It returns no batch on any error, so the caller can
 // preflight all fixtures before touching state. No links are followed.
 func LoadFixtures(ctx context.Context, src config.Source, dir string) ([]state.Hymn, error) {
-	if _, err := syntheticOrigin(src); err != nil {
+	if err := src.Validate(); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
