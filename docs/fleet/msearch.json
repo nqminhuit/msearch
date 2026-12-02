@@ -9,10 +9,6 @@
       "agent": "conductor",
       "start": "read @/opt/minh/test/msearch/docs/handoff/msearch.md and plan with me",
       "stop": "Bring the board up to date and write the Conductor handoff section, then stop."
-    },
-    {
-      "name": "T12",
-      "start": "Read docs/handoff/T12.md first (Conductor brief), then docs/handoff/msearch.md, T2.md and T4.md, then plan and implement T12. Report STATUS lines to msearch-conductor."
     }
   ]
 }

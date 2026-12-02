@@ -49,7 +49,7 @@ Overlaps (soft):
 ## Conductor handoff
 
 - State: every planned ticket (T1–T12) is merged into `master`; last merge `5a1afc3` (T12). All worker branches and worktrees are cleaned up.
-- Pending: remove the idle T12 session from the set once minh agrees.
+- Pending: none for the set; only the conductor remains.
 - Next for minh: run the full crawl per the README live-crawl section (e.g. `-max-requests 20000 -max-duration 24h`, ~14–18 h at 5 s spacing), rebuild the index (SchemaVersion 3), then check truongca's page count and re-time a common-word search.
 - Possible follow-ups (not planned): IPv4-only bind for `0.0.0.0` (T9 note).
 - Rules: `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; workers merge only on minh's in-pane OK; worker handoffs are committed by the conductor with the board.
