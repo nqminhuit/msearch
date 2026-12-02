@@ -18,6 +18,8 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on T8 PR | – | T8 has a PR; SearXNG podman network and alias from minh | ask minh for the network and alias |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
 
+Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
+
 GitHub: every `gh` command on `nqminhuit/msearch` runs as `GH_CONFIG_DIR=~/.config/gh-personal gh ...` (logged in as nqminhuit). Plain `gh` is minh's work EMU account and cannot reach this repo. Never run `gh auth login/logout/switch`: the keyring is shared and a login once wiped the work account's active token.
 
 Overlaps (soft):
