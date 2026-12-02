@@ -20,7 +20,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | merged (24ce826) | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | done |
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | done |
 | T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | merged (dd625e1) | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | done |
-| T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | plan done, implementing on `feature/T14-selector-change-refetch` (no migration) | – | – | stacea, chacea, review, PR |
+| T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | ready, 2 rounds no findings, CI green | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | minh confirms merge in T14 pane |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
