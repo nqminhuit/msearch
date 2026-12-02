@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -8,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,20 +20,56 @@ import (
 	"msearch/internal/web"
 )
 
-func TestLiteralLoopbackOnly(t *testing.T) {
-	for _, addr := range []string{defaultListen, "127.23.45.67:1", "127.0.0.1:0", "[::1]:8080", "[0:0:0:0:0:0:0:1]:65535"} {
-		if _, err := loopbackAddress(addr); err != nil {
-			t.Errorf("loopback rejected: %q: %v", addr, err)
+func TestListenAddressAcceptsLiteralIPs(t *testing.T) {
+	for _, raw := range []string{"127.0.0.1:8080", "127.23.45.67:1", "127.0.0.1:0", "[::1]:8080", "[0:0:0:0:0:0:0:1]:65535",
+		"0.0.0.0:8080", "[::]:8080", "192.168.0.1:8080", "[2001:db8::1]:8080"} {
+		got, err := listenAddress(raw)
+		if err != nil {
+			t.Errorf("literal address rejected: %q: %v", raw, err)
+			continue
+		}
+		if want := netip.MustParseAddrPort(raw); got != want {
+			t.Errorf("listenAddress(%q) = %v, want %v", raw, got, want)
 		}
 	}
+}
+
+func TestListenRejectsNonLiteral(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	for _, addr := range []string{"", ":8080", "0.0.0.0:8080", "[::]:8080", "0.0.0.0:0", "localhost:8080",
-		"192.168.0.1:8080", "128.0.0.1:80", "[2001:db8::1]:8080", "[::ffff:127.0.0.1]:8080", "[::1%lo]:8080",
+	for _, addr := range []string{"", ":8080", "localhost:8080", "[::ffff:127.0.0.1]:8080", "[::1%lo]:8080",
 		"::1:8080", "127.1:80", "127.0.0.01:80", "http://127.0.0.1:80", "127.0.0.1", "127.0.0.1:http",
-		"127.0.0.1:", "127.0.0.1:65536", "127.0.0.1:-1", " 127.0.0.1:8080"} {
-		// Reject the unsafe flag before opening an index or creating a listener.
-		if err := run(t.Context(), []string{"-listen", addr}, io.Discard, logger); err == nil || !strings.Contains(err.Error(), "literal loopback") {
+		"127.0.0.1:", "127.0.0.1:65536", "127.0.0.1:-1", " 127.0.0.1:8080", "0.0.0.0", "224.0.0.1:8080",
+		"[ff02::1]:8080", "example.com:8080"} {
+		// Reject the flag before opening an index or creating a listener.
+		if err := run(t.Context(), []string{"-listen", addr}, io.Discard, logger); err == nil || !strings.Contains(err.Error(), "literal IP address") {
 			t.Errorf("invalid listen address %q not rejected: %v", addr, err)
+		}
+	}
+}
+
+func TestDefaultListenIsLoopback(t *testing.T) {
+	addr, err := listenAddress(defaultListen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !addr.Addr().IsLoopback() {
+		t.Errorf("default listen address %v is not loopback", addr)
+	}
+}
+
+func TestNonLoopbackListenWarns(t *testing.T) {
+	for _, raw := range []string{"0.0.0.0:8080", "[::]:8080", "192.168.0.1:8080"} {
+		var buf bytes.Buffer
+		warnIfExposed(slog.New(slog.NewTextHandler(&buf, nil)), netip.MustParseAddrPort(raw))
+		if !strings.Contains(buf.String(), "non-loopback") {
+			t.Errorf("no non-loopback warning for %q: %q", raw, buf.String())
+		}
+	}
+	for _, raw := range []string{"127.0.0.1:8080", "[::1]:8080"} {
+		var buf bytes.Buffer
+		warnIfExposed(slog.New(slog.NewTextHandler(&buf, nil)), netip.MustParseAddrPort(raw))
+		if buf.Len() != 0 {
+			t.Errorf("unexpected warning for loopback %q: %q", raw, buf.String())
 		}
 	}
 }
@@ -69,7 +107,7 @@ func TestServerBudgets(t *testing.T) {
 }
 
 func TestGracefulShutdownDrainsActiveRequest(t *testing.T) {
-	addr, err := loopbackAddress("127.0.0.1:0")
+	addr, err := listenAddress("127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
