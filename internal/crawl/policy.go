@@ -114,7 +114,7 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 	}
 	f.delays[host] = max(f.delays[host], p.rules.CrawlDelay())
 	now = f.opt.now()
-	ttl, noStore := robotsFreshness(r.header, r.began, now)
+	ttl, noStore := robotsFreshness(r.header, now)
 	if verdict == robots.FetchRetainCached {
 		// Header metadata from the prior 200 is not retained. Never widen
 		// a prior lifetime on revalidation, even when headers are omitted.
@@ -156,7 +156,8 @@ func roundUpSecond(t time.Time) time.Time {
 	return t.Truncate(time.Second).Add(time.Second)
 }
 
-func robotsFreshness(h http.Header, began, now time.Time) (ttl time.Duration, noStore bool) {
+// Freshness counts from our receipt; Age and Date-derived age are ignored because CDN copies carry old values.
+func robotsFreshness(h http.Header, now time.Time) (ttl time.Duration, noStore bool) {
 	ttl = maxRobotsAge
 	for _, field := range h.Values("Cache-Control") {
 		for directive := range strings.SplitSeq(field, ",") {
@@ -171,7 +172,7 @@ func robotsFreshness(h http.Header, began, now time.Time) (ttl time.Duration, no
 				if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
 					value = value[1 : len(value)-1]
 				}
-				ttl = min(ttl, cacheDelta(value, 0))
+				ttl = min(ttl, cacheDelta(value))
 			}
 		}
 	}
@@ -184,32 +185,27 @@ func robotsFreshness(h http.Header, began, now time.Time) (ttl time.Duration, no
 			}
 		}
 	}
-	date, dateErr := http.ParseTime(singleHeader(h, "Date"))
-	if dateErr != nil {
-		date = now
-	}
 	if len(h.Values("Expires")) != 0 {
-		if expires, err := http.ParseTime(singleHeader(h, "Expires")); err == nil {
-			ttl = min(ttl, expires.Sub(date), expires.Sub(now))
-		} else {
+		expires, err := http.ParseTime(singleHeader(h, "Expires"))
+		if err != nil {
 			ttl = 0
+		} else {
+			date, dateErr := http.ParseTime(singleHeader(h, "Date"))
+			if dateErr != nil {
+				date = now
+			}
+			ttl = min(ttl, expires.Sub(date))
 		}
 	}
-	var ageValue time.Duration
-	for _, value := range h.Values("Age") {
-		ageValue = max(ageValue, cacheDelta(strings.TrimSpace(value), maxRobotsAge))
+	if noStore {
+		return 0, true
 	}
-	responseDelay := max(0, min(maxRobotsAge, now.Sub(began)))
-	age := max(now.Sub(date), ageValue+responseDelay)
-	if ttl <= age || noStore {
-		return 0, noStore
-	}
-	return ttl - age, false
+	return max(0, ttl), false
 }
 
-func cacheDelta(s string, invalid time.Duration) time.Duration {
+func cacheDelta(s string) time.Duration {
 	if !decimalDigits(s) {
-		return invalid
+		return 0
 	}
 	seconds, err := strconv.ParseUint(s, 10, 64)
 	if err != nil || seconds >= uint64(maxRobotsAge/time.Second) {
