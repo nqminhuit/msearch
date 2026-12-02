@@ -340,3 +340,47 @@ func gzipped(body []byte, corrupt bool) func(http.ResponseWriter) {
 		_, _ = w.Write(data)
 	}
 }
+
+// spaces is an endless reader of spaces, so large bodies stream instead of being built in memory.
+type spaces struct{}
+
+func (spaces) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	return len(p), nil
+}
+
+func TestXMLBodyCapFitsSitemapLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int64
+		ok   bool
+	}{
+		{"6 MiB accepted", 6 << 20, true},
+		{"over 50 MiB rejected", maxXML + 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cfg, _, opt := offlineFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/robots.txt" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/atom+xml")
+				_, _ = io.CopyN(w, spaces{}, tc.size)
+			})
+			s := testStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+			f := testFetcher(t, s, "run", cfg, opt)
+			r, err := f.Fetch(t.Context(), Request{URL: srv.URL + "/approved/feed.xml", Kind: XML})
+			if tc.ok {
+				if err != nil || int64(len(r.Body)) != tc.size {
+					t.Fatalf("body=%d, error=%v", len(r.Body), err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrResponse) || len(r.Body) != 0 {
+				t.Fatalf("not rejected: body=%d error=%v", len(r.Body), err)
+			}
+		})
+	}
+}

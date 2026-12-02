@@ -229,3 +229,20 @@ func assertDue(t *testing.T, s *Store, q DueQuery, want ...int64) {
 		t.Fatalf("due query %+v = %v, want %v", q, ids, want)
 	}
 }
+
+func TestQueueURLConflictIsSentinel(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, syntheticSource)
+	addSource(t, s, Source{ID: "other", Origin: "https://other.invalid", ConfigHash: "test", Enabled: true})
+	now := unixTime(100)
+	feed := syntheticSource.Origin + "/feed"
+	queueTestURL(t, s, URLSeed{SourceID: syntheticSource.ID, URL: feed, Kind: URLKindFeed, DiscoveredAt: now, NextFetchAt: now})
+	for _, conflict := range []URLSeed{
+		{SourceID: syntheticSource.ID, URL: feed, Kind: URLKindSitemap, DiscoveredAt: now, NextFetchAt: now},
+		{SourceID: "other", URL: feed, Kind: URLKindFeed, DiscoveredAt: now, NextFetchAt: now},
+	} {
+		if _, err := s.QueueURL(t.Context(), conflict); !errors.Is(err, ErrURLConflict) {
+			t.Fatalf("QueueURL(%+v) error = %v, want ErrURLConflict", conflict, err)
+		}
+	}
+}

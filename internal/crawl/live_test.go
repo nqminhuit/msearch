@@ -1,0 +1,851 @@
+package crawl
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"golang.org/x/text/encoding/charmap"
+
+	"msearch/internal/config"
+	"msearch/internal/extract"
+	"msearch/internal/sources"
+	"msearch/internal/state"
+)
+
+const (
+	liveSourceID = "fixture"
+	liveHash     = "source-v1"
+	runHash      = "config-v1"
+	hymnPrefix   = "/hymn/"
+	listPath     = "/list"
+	feedPath     = "/feed.xml"
+	robotsPath   = "/robots.txt"
+	textHTML     = "text/html; charset=utf-8"
+	textPlain    = "text/plain; charset=utf-8"
+	atomType     = "application/atom+xml"
+	longSpan     = 10 * time.Hour
+	stateFile    = "state.sqlite"
+)
+
+// wire records every request the fake site receives, in order.
+type wire struct {
+	mu   sync.Mutex
+	uris []string
+}
+
+func (w *wire) record(r *http.Request) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.uris = append(w.uris, r.URL.RequestURI())
+}
+
+func (w *wire) count(uri string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, u := range w.uris {
+		if u == uri {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *wire) total() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.uris)
+}
+
+func (w *wire) hymnHits() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, u := range w.uris {
+		if strings.HasPrefix(u, hymnPrefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// liveFixture starts a loopback server whose handler may embed its own base URL.
+func liveFixture(t *testing.T, build func(base string) http.HandlerFunc) (string, *fetchTestClock, fetchOptions) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(nil)
+	t.Cleanup(srv.Close)
+	base := "http://" + srv.Listener.Addr().String()
+	srv.Config.Handler = build(base)
+	srv.Start()
+	clock := &fetchTestClock{time: time.Now().UTC().Truncate(time.Second)}
+	opt := fetchOptions{
+		loopback: netip.MustParseAddrPort(srv.Listener.Addr().String()),
+		now:      clock.now, wait: clock.wait, jitter: func() time.Duration { return 2 * time.Second },
+	}
+	return base, clock, opt
+}
+
+// liveSite serves the named paths and records every request. Unknown paths fail the test,
+// except robots.txt, which is missing unless provided.
+func liveSite(t *testing.T, w *wire, pages map[string]http.HandlerFunc) http.HandlerFunc {
+	return func(rw http.ResponseWriter, r *http.Request) {
+		w.record(r)
+		if h, ok := pages[r.URL.RequestURI()]; ok {
+			h(rw, r)
+			return
+		}
+		if r.URL.Path != robotsPath {
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+		}
+		http.NotFound(rw, r)
+	}
+}
+
+func respond(status int, contentType, body string, extra ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		for i := 0; i+1 < len(extra); i += 2 {
+			w.Header().Set(extra[i], extra[i+1])
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+func hymnHTML(title, lyrics string) string {
+	return "<!doctype html><html><head><title>" + title + "</title></head><body><h1>" + title +
+		"</h1><div>" + lyrics + "</div></body></html>"
+}
+
+func atomFeed(base string, paths ...string) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">`)
+	for _, p := range paths {
+		fmt.Fprintf(&b, `<entry><title>entry</title><link href="%s%s"/></entry>`, base, p)
+	}
+	b.WriteString(`</feed>`)
+	return b.String()
+}
+
+func fixtureSource(base string, seeds ...string) LiveSource {
+	return LiveSource{
+		ID: liveSourceID, Origin: base, LyricMode: config.LyricModeText, ConfigHash: liveHash,
+		Seeds: prefixed(base, seeds...),
+		Rules: sources.LinkRules{
+			Follow: regexp.MustCompile(`^/list(\?p=\d+)?$`),
+			Pages:  regexp.MustCompile("^" + regexp.QuoteMeta(hymnPrefix)),
+		},
+	}
+}
+
+func prefixed(base string, paths ...string) []string {
+	out := make([]string, 0, len(paths))
+	for _, p := range paths {
+		out = append(out, base+p)
+	}
+	return out
+}
+
+func liveConfig(srcs ...LiveSource) LiveConfig {
+	return LiveConfig{UserAgent: testAgent, MaxDuration: longSpan, ConfigHash: runHash, Sources: srcs}
+}
+
+func urlAt(t *testing.T, s *state.Store, u string) state.URLState {
+	t.Helper()
+	got, err := s.ReadURL(t.Context(), u)
+	if err != nil {
+		t.Fatalf("read %s: %v", u, err)
+	}
+	return got
+}
+
+// wantInterval checks the next fetch is d after the last one, rounded up to a second.
+func wantInterval(t *testing.T, u state.URLState, d time.Duration) {
+	t.Helper()
+	if got := u.NextFetchAt.Sub(u.LastFetchAt); got < d || got > d+time.Second {
+		t.Fatalf("%s next fetch %v after last, want %v", u.URL, got, d)
+	}
+}
+
+func activeHymns(t *testing.T, s *state.Store) map[string]state.ActiveHymn {
+	t.Helper()
+	hymns, err := s.ReadActiveHymns(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]state.ActiveHymn, len(hymns))
+	for _, h := range hymns {
+		out[h.URL] = h
+	}
+	return out
+}
+
+type runRow struct {
+	outcome  string
+	failures int64
+}
+
+// crawlRuns reads crawl_runs in start order; the state API has no reader for it.
+func crawlRuns(t *testing.T, path string) []runRow {
+	t.Helper()
+	db, err := sql.Open("sqlite3", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT COALESCE(outcome, ''), extraction_failures FROM crawl_runs ORDER BY started_at, id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []runRow
+	for rows.Next() {
+		var r runRow
+		if err := rows.Scan(&r.outcome, &r.failures); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func wantOutcome(t *testing.T, path string, want ...string) {
+	t.Helper()
+	runs := crawlRuns(t, path)
+	if len(runs) != len(want) {
+		t.Fatalf("crawl_runs = %+v, want outcomes %v", runs, want)
+	}
+	for i, r := range runs {
+		if r.outcome != want[i] {
+			t.Fatalf("run %d outcome %q, want %q", i, r.outcome, want[i])
+		}
+	}
+}
+
+func dueCount(t *testing.T, s *state.Store, now time.Time) int {
+	t.Helper()
+	due, err := s.DueURLs(t.Context(), state.DueQuery{Now: now, SourceID: liveSourceID, Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return len(due)
+}
+
+func TestLiveRobotsSitemapFeedFetchesHymns(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath:       respond(200, textPlain, "User-agent: *\nSitemap: "+base+feedPath+"\n"),
+			feedPath:         respond(200, atomType, atomFeed(base, hymnPrefix+"1", hymnPrefix+"2", "/about/3")),
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Bài một", "Lời ca một")),
+			hymnPrefix + "2": respond(200, textHTML, hymnHTML("Bài hai", "Lời ca hai")),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	src := fixtureSource(base)
+	src.RobotsSitemaps = true
+	sum, err := runLive(t.Context(), s, liveConfig(src), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if w.count(feedPath) != 1 || w.count(hymnPrefix+"1") != 1 || w.count(hymnPrefix+"2") != 1 || w.count("/about/3") != 0 {
+		t.Fatalf("wire: %+v", w.uris)
+	}
+	hymns := activeHymns(t, s)
+	if len(hymns) != 2 {
+		t.Fatalf("active hymns = %d, want 2", len(hymns))
+	}
+	for _, p := range []string{hymnPrefix + "1", hymnPrefix + "2"} {
+		h := hymns[base+p]
+		if h.Title == "" || !strings.Contains(h.Lyrics, "Lời ca") || h.ParserVersion != extract.Version {
+			t.Fatalf("hymn %s = %+v", p, h)
+		}
+		wantInterval(t, urlAt(t, s, base+p), 30*24*time.Hour)
+	}
+	feed := urlAt(t, s, base+feedPath)
+	if feed.Status != "active" {
+		t.Fatalf("feed status %q", feed.Status)
+	}
+	wantInterval(t, feed, 24*time.Hour)
+	wantOutcome(t, path, OutcomeDone)
+}
+
+func TestLiveListingFollowsPagesAndSkipsUnmatched(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			listPath:          respond(200, textHTML, `<a href="/list?p=2">next</a><a href="/hymn/1">one</a><a href="/about">about</a>`),
+			listPath + "?p=2": respond(200, textHTML, `<a href="/hymn/2">two</a>`),
+			hymnPrefix + "1":  respond(200, textHTML, hymnHTML("Một", "Lời một")),
+			hymnPrefix + "2":  respond(200, textHTML, hymnHTML("Hai", "Lời hai")),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, listPath)), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	for _, p := range []string{listPath, listPath + "?p=2", hymnPrefix + "1", hymnPrefix + "2"} {
+		if w.count(p) != 1 {
+			t.Fatalf("%s requested %d times", p, w.count(p))
+		}
+	}
+	if w.count("/about") != 0 || sum.Skipped != 1 || len(activeHymns(t, s)) != 2 {
+		t.Fatalf("skipped=%d wire=%+v", sum.Skipped, w.uris)
+	}
+}
+
+func TestLiveResumesAfterInterruption(t *testing.T) {
+	w := &wire{}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Một", "Lời một")),
+			hymnPrefix + "2": respond(200, textHTML, hymnHTML("Hai", "Lời hai")),
+			hymnPrefix + "3": respond(200, textHTML, hymnHTML("Ba", "Lời ba")),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	cfg := liveConfig(fixtureSource(base, hymnPrefix+"1", hymnPrefix+"2", hymnPrefix+"3"))
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Cancel from the pacing wait after two hymns, so the third is never sent.
+	stopping := opt
+	stopping.wait = func(c context.Context, d time.Duration) error {
+		if w.hymnHits() >= 2 {
+			cancel()
+		}
+		return clock.wait(c, d)
+	}
+	sum, err := runLive(ctx, s, cfg, logger, stopping)
+	if err != nil || sum.Outcome != OutcomeInterrupted {
+		t.Fatalf("first run %+v, %v", sum, err)
+	}
+	sum, err = runLive(t.Context(), s, cfg, logger, opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("second run %+v, %v", sum, err)
+	}
+	for _, p := range []string{hymnPrefix + "1", hymnPrefix + "2", hymnPrefix + "3"} {
+		if w.count(p) != 1 {
+			t.Fatalf("%s requested %d times across runs", p, w.count(p))
+		}
+	}
+	if len(activeHymns(t, s)) != 3 {
+		t.Fatal("resumed run did not store every hymn")
+	}
+	wantOutcome(t, path, OutcomeInterrupted, OutcomeDone)
+}
+
+func TestLiveRequestCapStopsRun(t *testing.T) {
+	w := &wire{}
+	pages := map[string]http.HandlerFunc{}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		for i := 1; i <= 5; i++ {
+			pages[fmt.Sprintf("%s%d", hymnPrefix, i)] = respond(200, textHTML, hymnHTML("Bài", "Lời"))
+		}
+		return liveSite(t, w, pages)
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	var seeds []string
+	for i := 1; i <= 5; i++ {
+		seeds = append(seeds, fmt.Sprintf("%s%d", hymnPrefix, i))
+	}
+	cfg := liveConfig(fixtureSource(base, seeds...))
+	cfg.MaxRequests = 3
+	sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeMaxRequests {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if w.total() != 3 || w.count(robotsPath) != 1 || w.count(hymnPrefix+"2") != 1 || w.count(hymnPrefix+"3") != 0 {
+		t.Fatalf("wire: %+v", w.uris)
+	}
+	if got := dueCount(t, s, clock.now()); got != 3 {
+		t.Fatalf("due after cap = %d, want 3", got)
+	}
+}
+
+func TestLiveNoCacheRobotsIsReusedWithinRun(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath:       respond(200, textPlain, "User-agent: *\nAllow: /\n", "Cache-Control", "no-cache"),
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Một", "Lời một")),
+			hymnPrefix + "2": respond(200, textHTML, hymnHTML("Hai", "Lời hai")),
+			hymnPrefix + "3": respond(200, textHTML, hymnHTML("Ba", "Lời ba")),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(fixtureSource(base, hymnPrefix+"1", hymnPrefix+"2", hymnPrefix+"3"))
+	sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone || len(activeHymns(t, s)) != 3 {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if w.count(robotsPath) != 1 {
+		t.Fatalf("robots requested %d times", w.count(robotsPath))
+	}
+}
+
+func TestLiveRobotsExpiryRefetchesDuringLongRun(t *testing.T) {
+	for _, maxAge := range []string{"60", "3600"} {
+		t.Run("max-age="+maxAge, func(t *testing.T) {
+			w := &wire{}
+			base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+				pages := map[string]http.HandlerFunc{
+					robotsPath: respond(200, textPlain, "User-agent: *\nCrawl-delay: 1000\n", "Cache-Control", "max-age="+maxAge),
+				}
+				for i := 1; i <= 6; i++ {
+					pages[fmt.Sprintf("%s%d", hymnPrefix, i)] = respond(200, textHTML, hymnHTML("Bài", "Lời"))
+				}
+				return liveSite(t, w, pages)
+			})
+			path := filepath.Join(t.TempDir(), stateFile)
+			s := testStore(t, path)
+			var seeds []string
+			for i := 1; i <= 6; i++ {
+				seeds = append(seeds, fmt.Sprintf("%s%d", hymnPrefix, i))
+			}
+			sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, seeds...)), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+			if err != nil || sum.Outcome != OutcomeDone || len(activeHymns(t, s)) != 6 {
+				t.Fatalf("summary %+v, %v", sum, err)
+			}
+			if w.count(robotsPath) != 2 {
+				t.Fatalf("robots requested %d times, want 2", w.count(robotsPath))
+			}
+		})
+	}
+}
+
+func TestLiveSpacingDenialHitsRunDeadline(t *testing.T) {
+	w := &wire{}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath:       respond(200, textPlain, "User-agent: *\nCrawl-delay: 3600\n"),
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Một", "Lời một")),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	cfg := liveConfig(fixtureSource(base, hymnPrefix+"1"))
+	cfg.MaxDuration = 30 * time.Second
+	sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeMaxDuration {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if w.count(robotsPath) != 1 || w.count(hymnPrefix+"1") != 0 || dueCount(t, s, clock.now()) != 1 {
+		t.Fatalf("wire: %+v", w.uris)
+	}
+	wantOutcome(t, path, OutcomeMaxDuration)
+}
+
+func TestLiveOversizedFeedIsAccepted(t *testing.T) {
+	w := &wire{}
+	const pad = 3 << 20
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		feed := func(rw http.ResponseWriter, _ *http.Request) {
+			rw.Header().Set("Content-Type", atomType)
+			_, _ = io.WriteString(rw, `<feed xmlns="http://www.w3.org/2005/Atom">`)
+			for _, p := range []string{hymnPrefix + "1", hymnPrefix + "2"} {
+				fmt.Fprintf(rw, `<entry><link href="%s%s"/><content type="html">`, base, p)
+				_, _ = io.CopyN(rw, spaces{}, pad)
+				_, _ = io.WriteString(rw, `</content></entry>`)
+			}
+			_, _ = io.WriteString(rw, `</feed>`)
+		}
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath:       respond(200, textPlain, "User-agent: *\nAllow: /\nSitemap: "+base+feedPath+"\n"),
+			feedPath:         feed,
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Một", "Lời một")),
+			hymnPrefix + "2": respond(200, textHTML, hymnHTML("Hai", "Lời hai")),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	src := fixtureSource(base)
+	src.RobotsSitemaps = true
+	sum, err := runLive(t.Context(), s, liveConfig(src), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone || len(activeHymns(t, s)) != 2 {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+}
+
+func TestLiveFeedWithOnlyOffOriginEntriesWarns(t *testing.T) {
+	w := &wire{}
+	var logs bytes.Buffer
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		host := strings.TrimPrefix(base, "http://")
+		feed := atomFeed("", "https://"+host+hymnPrefix+"1", "https://other.invalid"+hymnPrefix+"2")
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath: respond(200, textPlain, "User-agent: *\nAllow: /\nSitemap: "+base+feedPath+"\n"),
+			feedPath:   respond(200, atomType, feed),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	src := fixtureSource(base)
+	src.RobotsSitemaps = true
+	sum, err := runLive(t.Context(), s, liveConfig(src), slog.New(slog.NewTextHandler(&logs, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if !strings.Contains(logs.String(), "off-origin") || len(activeHymns(t, s)) != 0 {
+		t.Fatalf("logs=%s", logs.String())
+	}
+	feed := urlAt(t, s, base+feedPath)
+	if feed.Status != "active" || feed.LastFetchKind != state.FetchSuccess {
+		t.Fatalf("feed = %+v", feed)
+	}
+}
+
+func TestLiveRobotsSitemapOnOtherHostWarns(t *testing.T) {
+	w := &wire{}
+	var logs bytes.Buffer
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath: respond(200, textPlain, "User-agent: *\nAllow: /\nSitemap: https://other.invalid/sitemap.xml\n"),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	src := fixtureSource(base)
+	src.RobotsSitemaps = true
+	sum, err := runLive(t.Context(), s, liveConfig(src), slog.New(slog.NewTextHandler(&logs, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if !strings.Contains(logs.String(), "off-origin") || w.total() != 1 {
+		t.Fatalf("logs=%s wire=%+v", logs.String(), w.uris)
+	}
+	if _, err := s.ReadURL(t.Context(), "https://other.invalid/sitemap.xml"); err == nil {
+		t.Fatal("off-origin sitemap was queued")
+	}
+}
+
+func TestLiveRedirectedHymnIsStoredAtFinalURL(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1":     respond(http.StatusMovedPermanently, textHTML, "", "Location", hymnPrefix+"1-new"),
+			hymnPrefix + "1-new": respond(200, textHTML, hymnHTML("Mới", "Lời mới")),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, hymnPrefix+"1")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	hymns := activeHymns(t, s)
+	if _, ok := hymns[base+hymnPrefix+"1-new"]; !ok || len(hymns) != 1 {
+		t.Fatalf("hymns = %+v", hymns)
+	}
+	orig := urlAt(t, s, base+hymnPrefix+"1")
+	if orig.LastFetchKind != state.FetchFailure || orig.HTTPStatus != 0 {
+		t.Fatalf("original = %+v", orig)
+	}
+	wantInterval(t, orig, 30*24*time.Hour)
+}
+
+func TestLiveMissingContentSelectorFallsBackWithWarning(t *testing.T) {
+	w := &wire{}
+	var logs bytes.Buffer
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, textHTML, "<html><head><title>Bai</title></head><body><p>Lời ca dự phòng</p></body></html>"),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	src := fixtureSource(base, hymnPrefix+"1")
+	src.Content = []config.Selector{{Kind: config.SelectID, Name: "lyrics"}}
+	sum, err := runLive(t.Context(), s, liveConfig(src), slog.New(slog.NewTextHandler(&logs, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone || sum.Fallbacks != 1 {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if !strings.Contains(logs.String(), "template drift") {
+		t.Fatalf("no drift warning: %s", logs.String())
+	}
+	if h := activeHymns(t, s)[base+hymnPrefix+"1"]; !strings.Contains(h.Lyrics, "Lời ca dự phòng") {
+		t.Fatalf("fallback text = %q", h.Lyrics)
+	}
+}
+
+func TestLiveDecodesCharsetWithoutMojibake(t *testing.T) {
+	const title = "Đê áô ùư ơ"
+	enc, err := charmap.Windows1258.NewEncoder().Bytes([]byte(title))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ascii := strings.Repeat("a ", 600)
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		legacy := []byte("<html><head><title>")
+		legacy = append(legacy, enc...)
+		legacy = append(legacy, []byte("</title></head><body><h1>")...)
+		legacy = append(legacy, enc...)
+		legacy = append(legacy, []byte("</h1><div>x</div></body></html>")...)
+		utf8Body := "<html><head><title>Bai</title></head><body><h1>Bai</h1><div>" + ascii + "Đê ô</div></body></html>"
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, "text/html; charset=windows-1258", string(legacy)),
+			hymnPrefix + "2": respond(200, "text/html", utf8Body),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, hymnPrefix+"1", hymnPrefix+"2")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	hymns := activeHymns(t, s)
+	if got := hymns[base+hymnPrefix+"1"].Title; got != title {
+		t.Fatalf("windows-1258 title = %q, want %q", got, title)
+	}
+	if got := hymns[base+hymnPrefix+"2"].Lyrics; !strings.Contains(got, "Đê ô") {
+		t.Fatalf("UTF-8 page lost text: %q", got)
+	}
+}
+
+func TestLiveUnparseablePageRecordsFailureAndContinues(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, textHTML, "<html><body><p>không có tiêu đề</p></body></html>"),
+			hymnPrefix + "2": respond(200, textHTML, hymnHTML("Hai", "Lời hai")),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, hymnPrefix+"1", hymnPrefix+"2")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone || sum.ParserFailures != 1 {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if got := urlAt(t, s, base+hymnPrefix+"1"); got.LastFetchKind != state.FetchParserFailure {
+		t.Fatalf("parser failure not recorded: %+v", got)
+	}
+	if _, ok := activeHymns(t, s)[base+hymnPrefix+"2"]; !ok {
+		t.Fatal("run did not continue to the next URL")
+	}
+	runs := crawlRuns(t, path)
+	if len(runs) != 1 || runs[0].failures != 1 {
+		t.Fatalf("crawl_runs = %+v", runs)
+	}
+}
+
+func TestLiveHTTPErrorStatusesAreRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		status   int
+		kind     state.FetchKind
+		interval time.Duration
+	}{
+		{"not found", http.StatusNotFound, state.FetchMissing, 7 * 24 * time.Hour},
+		{"server error", http.StatusInternalServerError, state.FetchFailure, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &wire{}
+			base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+				return liveSite(t, w, map[string]http.HandlerFunc{
+					hymnPrefix + "1": respond(tc.status, textHTML, "error"),
+				})
+			})
+			s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+			sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, hymnPrefix+"1")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+			if err != nil || sum.Outcome != OutcomeDone {
+				t.Fatalf("summary %+v, %v", sum, err)
+			}
+			got := urlAt(t, s, base+hymnPrefix+"1")
+			if got.LastFetchKind != tc.kind || got.HTTPStatus != tc.status {
+				t.Fatalf("outcome = %+v", got)
+			}
+			wantInterval(t, got, tc.interval)
+		})
+	}
+}
+
+func TestLiveRateLimitPausesHostAndStops(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "429":   respond(http.StatusTooManyRequests, textHTML, "", "Retry-After", "7200"),
+			hymnPrefix + "after": respond(200, textHTML, hymnHTML("Sau", "Lời sau")),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, hymnPrefix+"429", hymnPrefix+"after")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeSourcesStopped {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if w.count(hymnPrefix+"after") != 0 {
+		t.Fatal("host was requested after Retry-After")
+	}
+	got := urlAt(t, s, base+hymnPrefix+"429")
+	if got.HTTPStatus != http.StatusTooManyRequests || got.NextFetchAt.Sub(got.LastFetchAt) < 2*time.Hour {
+		t.Fatalf("429 outcome = %+v", got)
+	}
+	wantOutcome(t, path, OutcomeSourcesStopped)
+}
+
+func TestLiveRobotsDisallowedURLIsNotRequested(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath:             respond(200, textPlain, "User-agent: *\nDisallow: /hymn/blocked\n"),
+			hymnPrefix + "blocked": respond(200, textHTML, hymnHTML("Chặn", "Lời chặn")),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, hymnPrefix+"blocked")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if w.count(hymnPrefix+"blocked") != 0 {
+		t.Fatal("disallowed page was requested")
+	}
+	got := urlAt(t, s, base+hymnPrefix+"blocked")
+	if got.LastFetchKind != state.FetchFailure || got.HTTPStatus != 0 {
+		t.Fatalf("denied outcome = %+v", got)
+	}
+	wantInterval(t, got, 30*24*time.Hour)
+}
+
+// hijackClose drops the connection without a response.
+func hijackClose(w http.ResponseWriter, _ *http.Request) {
+	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+		_ = conn.Close()
+	}
+}
+
+func TestLiveUnreachableSourceStopsAfterThreeFailures(t *testing.T) {
+	w := &wire{}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": hijackClose,
+			hymnPrefix + "2": hijackClose,
+			hymnPrefix + "3": hijackClose,
+			hymnPrefix + "4": hijackClose,
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	seeds := []string{hymnPrefix + "1", hymnPrefix + "2", hymnPrefix + "3", hymnPrefix + "4"}
+	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, seeds...)), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeSourcesStopped {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	for _, p := range seeds[:3] {
+		got := urlAt(t, s, base+p)
+		if got.LastFetchKind != state.FetchFailure || got.HTTPStatus != 0 {
+			t.Fatalf("%s outcome = %+v", p, got)
+		}
+		wantInterval(t, got, time.Hour)
+	}
+	if !urlAt(t, s, base+seeds[3]).LastFetchAt.IsZero() || dueCount(t, s, clock.now()) != 1 {
+		t.Fatal("fourth page should remain due after the source stopped")
+	}
+	wantOutcome(t, path, OutcomeSourcesStopped)
+}
+
+func TestLiveProvenanceMismatchStopsBeforeRequests(t *testing.T) {
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, nil)
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	ctx := t.Context()
+	if err := s.UpsertSource(ctx, state.Source{ID: liveSourceID, Origin: "https://old.invalid", LyricMode: config.LyricModeText, Enabled: true, ConfigHash: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertHymn(ctx, state.Hymn{SourceID: liveSourceID, URL: "https://old.invalid" + hymnPrefix + "1",
+		Title: "Cũ", Lyrics: "Lời cũ", Language: "vi", ParserVersion: "fixture-v0"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := runLive(ctx, s, liveConfig(fixtureSource(base, hymnPrefix+"1")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err == nil || !strings.Contains(err.Error(), "new -state") {
+		t.Fatalf("error = %v", err)
+	}
+	if w.total() != 0 {
+		t.Fatalf("requests made despite provenance mismatch: %+v", w.uris)
+	}
+}
+
+func TestLiveDiscoveredPageAlreadyQueuedAsListingIsSkipped(t *testing.T) {
+	w := &wire{}
+	var logs bytes.Buffer
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath:       respond(200, textPlain, "User-agent: *\nAllow: /\nSitemap: "+base+feedPath+"\n"),
+			feedPath:         respond(200, atomType, atomFeed(base, hymnPrefix+"1", hymnPrefix+"2")),
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Một", "Lời một")),
+			hymnPrefix + "2": respond(200, textHTML, hymnHTML("Hai", "Lời hai")),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	if err := s.UpsertSource(t.Context(), state.Source{ID: liveSourceID, Origin: base, LyricMode: config.LyricModeText, Enabled: true, ConfigHash: liveHash}); err != nil {
+		t.Fatal(err)
+	}
+	// Not due, so the pre-queued listing is never fetched; only the feed's discovery is under test.
+	if _, err := s.QueueURL(t.Context(), state.URLSeed{SourceID: liveSourceID, URL: base + hymnPrefix + "1",
+		Kind: state.URLKindListing, DiscoveredAt: clock.now(), NextFetchAt: clock.now().Add(30 * 24 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	src := fixtureSource(base)
+	src.RobotsSitemaps = true
+	sum, err := runLive(t.Context(), s, liveConfig(src), slog.New(slog.NewTextHandler(&logs, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone || sum.Skipped != 1 {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if w.count(hymnPrefix+"1") != 0 || urlAt(t, s, base+hymnPrefix+"1").Kind != state.URLKindListing {
+		t.Fatalf("conflicting URL changed: wire=%+v", w.uris)
+	}
+	if _, ok := activeHymns(t, s)[base+hymnPrefix+"2"]; !ok {
+		t.Fatal("run did not continue after the conflict")
+	}
+}
+
+func TestFetcherCapsFromConfig(t *testing.T) {
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	scope := []Origin{{URL: "https://fixture.invalid", Paths: []string{"/"}}}
+	for _, tc := range []struct {
+		name                       string
+		maxRequests                int64
+		perRun, perHost, perHostDy int64
+	}{
+		{"explicit", 500, 500, 500, 500},
+		{"defaults", 0, 60, 20, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := NewFetcher(t.Context(), s, "caps", Config{UserAgent: testAgent, Origins: scope, MaxRequests: tc.maxRequests})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(f.Close)
+			// Admission limits are the private view of these caps; the public effect is the admitted count.
+			if got := *f.opt.limits; got.PerRun != tc.perRun || got.PerHostPerRun != tc.perHost || got.PerHostPerDay != tc.perHostDy {
+				t.Fatalf("limits = %+v", got)
+			}
+		})
+	}
+	for _, cfg := range []Config{
+		{UserAgent: testAgent, Origins: scope, MaxRequests: -1},
+		{UserAgent: testAgent, Origins: scope, MaxDuration: -time.Second},
+	} {
+		if _, err := NewFetcher(t.Context(), s, "caps", cfg); err == nil {
+			t.Fatalf("negative cap accepted: %+v", cfg)
+		}
+	}
+}

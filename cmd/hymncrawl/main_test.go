@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -10,8 +11,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"msearch/internal/config"
+	"msearch/internal/crawl"
 	"msearch/internal/state"
 )
 
@@ -176,5 +179,98 @@ func TestFixtureModeNeedsSingleSyntheticSource(t *testing.T) {
 		if err := run(ctx, args, io.Discard, logger); err == nil || !strings.Contains(err.Error(), "fixture mode needs exactly one synthetic source") {
 			t.Fatalf("run(%s) error = %v; want fixture-mode guard", cfgPath, err)
 		}
+	}
+}
+
+// stubRunLive replaces the live crawl seam and returns the configs it was given.
+func stubRunLive(t *testing.T) *[]crawl.LiveConfig {
+	t.Helper()
+	var got []crawl.LiveConfig
+	prev := runLive
+	runLive = func(_ context.Context, _ *state.Store, cfg crawl.LiveConfig, _ *slog.Logger) (crawl.LiveSummary, error) {
+		got = append(got, cfg)
+		return crawl.LiveSummary{}, nil
+	}
+	t.Cleanup(func() { runLive = prev })
+	return &got
+}
+
+const otherWebSourceJSON = `{"id":"otherweb","origin":"https://other.example","lyric_mode":"metadata-only","user_agent":"otherbot/1.0 (+local)","seeds":["https://other.example/"],"pages":"^/x/"}`
+
+func writeConfig(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sources.json")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestSyntheticAndWebSourcesCannotMix(t *testing.T) {
+	calls := stubRunLive(t)
+	const syntheticJSON = `{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"synthetic"}`
+	cfg := writeConfig(t, `{"sources":[`+syntheticJSON+`,`+webSourceJSON+`]}`)
+	args := []string{"-config", cfg, "-state", filepath.Join(t.TempDir(), "state.sqlite")}
+	err := run(t.Context(), args, io.Discard, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err == nil || !strings.Contains(err.Error(), "cannot be combined") || len(*calls) != 0 {
+		t.Fatalf("error = %v, live calls = %d", err, len(*calls))
+	}
+}
+
+func TestWebConfigMapsToLiveRun(t *testing.T) {
+	calls := stubRunLive(t)
+	dir := t.TempDir()
+	cfg := writeConfig(t, `{"sources":[`+webSourceJSON+`]}`)
+	args := []string{"-config", cfg, "-state", filepath.Join(dir, "state.sqlite"), "-max-requests", "7", "-max-duration", "2m"}
+	if err := run(t.Context(), args, io.Discard, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 {
+		t.Fatalf("live calls = %d, want 1", len(*calls))
+	}
+	got := (*calls)[0]
+	if got.MaxRequests != 7 || got.MaxDuration != 2*time.Minute || got.UserAgent != "msearch/0.1 (+local)" || got.ConfigHash == "" {
+		t.Fatalf("live config = %+v", got)
+	}
+	if len(got.Sources) != 1 {
+		t.Fatalf("sources = %+v", got.Sources)
+	}
+	src := got.Sources[0]
+	if src.ID != "dieuca" || src.Origin != "https://dieuca.net" || src.LyricMode != config.LyricModeMetadataOnly ||
+		!reflect.DeepEqual(src.Seeds, []string{"https://dieuca.net/"}) || !src.RobotsSitemaps ||
+		src.Rules.Pages == nil || src.Rules.Pages.String() != `^/nhac/\d+-` || src.Rules.Follow != nil ||
+		len(src.Content) != 0 || len(src.Exclude) != 0 || src.ConfigHash == "" {
+		t.Fatalf("mapped source = %+v", src)
+	}
+}
+
+func TestLiveModeRejectsInvalidFlagsAndSources(t *testing.T) {
+	calls := stubRunLive(t)
+	dir := t.TempDir()
+	web := writeConfig(t, `{"sources":[`+webSourceJSON+`]}`)
+	mixedAgents := writeConfig(t, `{"sources":[`+webSourceJSON+`,`+otherWebSourceJSON+`]}`)
+	synthetic := writeConfig(t, `{"sources":[{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"synthetic"}]}`)
+	statePath := filepath.Join(dir, "state.sqlite")
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"different user agents", []string{"-config", mixedAgents, "-state", statePath}, "otherweb"},
+		{"explicit fixtures in live mode", []string{"-config", web, "-fixtures", validFixtures, "-state", statePath}, "-fixtures"},
+		{"max-requests in fixture mode", []string{"-config", synthetic, "-fixtures", validFixtures, "-state", statePath, "-max-requests", "5"}, "fixture mode makes no requests"},
+		{"zero max-requests", []string{"-config", web, "-state", statePath, "-max-requests", "0"}, "must be positive"},
+		{"zero max-duration", []string{"-config", web, "-state", statePath, "-max-duration", "0"}, "must be positive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := run(t.Context(), tc.args, io.Discard, logger)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want mention of %q", err, tc.want)
+			}
+		})
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("rejected invocations reached the live crawl: %d", len(*calls))
 	}
 }
