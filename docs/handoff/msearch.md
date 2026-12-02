@@ -10,8 +10,8 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | merged (10fa7f6) | [#1](https://github.com/nqminhuit/msearch/pull/1) | – | done |
 | T2 | Source config v2; owns the selector grammar (`config.Selector`) | merged (67f86b6) | [#3](https://github.com/nqminhuit/msearch/pull/3) | – | done |
 | T3 | Discovery parsers with no network access | merged (438f977) | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | done |
-| T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | plan done, implementing on `t10-text-mode-multi-source` | – | – | stacea, then chacea, then PR |
-| T4 | Generic extractor | plan done, implementing on `feature/T4-generic-extractor` (new `internal/extract`) | – | – | stacea, then chacea, then PR |
+| T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | draft PR open, code at 5f165d0, chacea writing tests | [#6](https://github.com/nqminhuit/msearch/pull/6) | – | tests, review, merge |
+| T4 | Generic extractor | draft PR open, code at 53ff95e, chacea writing tests | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | tests, review, merge |
 | T8 | SearXNG-compatible `/search` returning JSON | waiting on T10 | – | T10 merged (T6 merged) | start when T10 merges |
 | T5a | `hymncrawl` live crawl loop, resume, caps | waiting on T4, T10 | – | T4, T10 merged (T1, T2, T3 merged) | start when all merge |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
