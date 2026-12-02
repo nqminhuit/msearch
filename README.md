@@ -106,7 +106,7 @@ Both regular expressions are matched unanchored against a same-origin link's req
 }
 ```
 
-`config/sources.example.json` stays synthetic-only for the demo and tests. Changing `content`, `exclude` or `title` changes the parser version: every page of that source is then fetched in full and re-extracted when it next comes due (within 30 days), with no skip and no conditional GET. Changing `seeds`/`follow`/`pages` does not.
+`config/sources.example.json` stays synthetic-only for the demo and tests. Changing `content`, `exclude` or `title` changes the parser version: the next run makes every stored page of that source due at once and fetches it in full for re-extraction (no skip, no conditional GET), within `-max-requests`; a rerun with the same `-state` continues. Pages whose last fetch failed keep their retry schedule. Changing `seeds`/`follow`/`pages` does not.
 
 ## Live crawl
 
@@ -146,7 +146,7 @@ hymnindex never replaces an existing file, so build to a new name, stop the serv
 
 Later runs: sitemaps and listing pages are refetched every 24 h. A hymn is revisited after 30 days, or sooner when its sitemap `lastmod` moves. A hymn whose `lastmod` hasn't moved is skipped with no request; otherwise it gets a conditional GET. dieuca's ETag is blog-wide and truongca sends no ETag, so most revisits are full GETs.
 
-The summary line "crawl finished" reports fetched, saved, fallbacks (content selectors matched nothing: the site's layout may have changed), not_modified, unchanged and advanced.
+The summary line "crawl finished" reports fetched, saved, fallbacks (content selectors matched nothing: the site's layout may have changed), not_modified, unchanged, advanced and outdated (stored pages made due because selectors changed).
 
 ## Offline crawl smoke test
 
