@@ -13,6 +13,10 @@
     {
       "name": "T5b",
       "start": "Read docs/handoff/T5b.md first (Conductor brief), then docs/handoff/T5a.md and docs/handoff/msearch.md, then plan and implement T5b as specified there. Report STATUS lines to msearch-conductor."
+    },
+    {
+      "name": "T7",
+      "start": "Read docs/handoff/T7.md first (Conductor brief), then docs/handoff/msearch.md, T5a.md and T5b.md, then plan T7. Ask minh in this pane before any live request. Report STATUS lines to msearch-conductor."
     }
   ]
 }
