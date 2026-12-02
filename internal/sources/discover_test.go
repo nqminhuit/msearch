@@ -2,6 +2,7 @@ package sources
 
 import (
 	"fmt"
+	"io"
 	"net/url"
 	"reflect"
 	"regexp"
@@ -139,6 +140,16 @@ var (
 
 func hymnRules() LinkRules {
 	return LinkRules{Follow: regexp.MustCompile(`^/theloai/`), Pages: regexp.MustCompile(`^/nhac/\d+-`)}
+}
+
+// spaceReader is an endless reader of spaces.
+type spaceReader struct{}
+
+func (spaceReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	return len(p), nil
 }
 
 func parseTestURL(t *testing.T, raw string) *url.URL {
@@ -369,7 +380,6 @@ func TestParseDiscoveryXMLRSS(t *testing.T) {
 
 func TestParseDiscoveryXMLErrors(t *testing.T) {
 	base := parseTestURL(t, sitemapBase)
-	oversized := "<urlset>" + strings.Repeat(" ", MaxDiscoveryXMLBytes) + "</urlset>"
 	var tooMany strings.Builder
 	tooMany.WriteString(`<urlset xmlns="` + sitemapNS + `">`)
 	for i := range MaxDiscoveryEntries + 1 {
@@ -382,7 +392,6 @@ func TestParseDiscoveryXMLErrors(t *testing.T) {
 		{"unknown root", `<html><body/></html>`},
 		{"empty input", ``},
 		{"non-UTF-8 charset", `<?xml version="1.0" encoding="ISO-8859-1"?><urlset/>`},
-		{"over the byte cap", oversized},
 		{"over the entry cap", tooMany.String()},
 		{"external entity", `<!DOCTYPE urlset [<!ENTITY x SYSTEM "file:///etc/passwd">]><urlset><url><loc>&x;</loc></url></urlset>`},
 	}
@@ -397,6 +406,15 @@ func TestParseDiscoveryXMLErrors(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("over the byte cap", func(t *testing.T) {
+		// Stream past the cap instead of building a 50 MiB string.
+		doc := io.MultiReader(strings.NewReader("<urlset>"), io.LimitReader(spaceReader{}, MaxDiscoveryXMLBytes), strings.NewReader("</urlset>"))
+		got, err := ParseDiscoveryXML(base, doc)
+		if err == nil || !reflect.DeepEqual(got, XMLDiscovery{}) {
+			t.Fatalf("expected error and zero result, got %+v, %v", got, err)
+		}
+	})
 
 	t.Run("nil base is an error", func(t *testing.T) {
 		if _, err := ParseDiscoveryXML(nil, strings.NewReader(urlsetDoc)); err == nil {

@@ -17,8 +17,8 @@ import (
 // Discovery caps match the fetcher's body caps (internal/crawl/transport.go).
 const (
 	MaxDiscoveryHTMLBytes = 2 << 20
-	MaxDiscoveryXMLBytes  = 5 << 20
-	MaxDiscoveryEntries   = 50000 // sitemap protocol limit; applies to every parser
+	MaxDiscoveryXMLBytes  = 50 << 20 // sitemap protocol limit; fits full-content Blogger feeds
+	MaxDiscoveryEntries   = 50000    // sitemap protocol limit; applies to every parser
 
 	maxDiscoveryTextBytes = 4096
 	maxDiscoveryURLBytes  = 4096

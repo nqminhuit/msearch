@@ -97,8 +97,9 @@ func TestRobotsAmbiguityBackoffAndNoStore(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := fetchHTML(t, f, srv.URL+"/approved/other"); !errors.Is(err, ErrAlreadyAttempted) || robotsCalls.Load() != 1 {
-					t.Fatalf("reused a no-store policy: %v", err)
+				// No-store is never persisted, but the run reuses it in memory for an hour.
+				if _, err := fetchHTML(t, f, srv.URL+"/approved/other"); err != nil || robotsCalls.Load() != 1 {
+					t.Fatalf("did not reuse the no-store policy within the run: %v, requests=%d", err, robotsCalls.Load())
 				}
 				return
 			}

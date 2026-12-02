@@ -123,7 +123,7 @@ func transport(d safeDial) *http.Transport {
 
 const (
 	maxHTML = 2 << 20
-	maxXML  = 5 << 20
+	maxXML  = 50 << 20
 )
 
 var ErrResponse = errors.New("crawl: unacceptable HTTP response")

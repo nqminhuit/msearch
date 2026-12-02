@@ -121,6 +121,7 @@ func (f *Fetcher) attempt(ctx context.Context, dst destination, v Validators, li
 		if err != nil {
 			return r, err
 		}
+		r.ContentType = singleHeader(resp.Header, "Content-Type")
 		r.Validators = responseValidators(r.URL, resp.Header)
 	case redirectStatus(r.Status):
 		r.location = singleHeader(resp.Header, "Location")
