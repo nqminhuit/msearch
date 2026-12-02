@@ -1161,7 +1161,7 @@ func TestLiveNewerFeedHintRefetchesHymn(t *testing.T) {
 	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
 	page.changed.Store(true)
 	sum := mustRun(t, s, cfg, opt)
-	if sum.Unchanged != 0 || sum.Saved != 1 || w.count(hymnPrefix+"1") != 2 {
+	if sum.Unchanged != 0 || sum.Saved != 1 || sum.Advanced != 0 || w.count(hymnPrefix+"1") != 2 {
 		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
 	}
 	if reqs := page.requests(); len(reqs) != 2 || reqs[1].Get("If-None-Match") != etagV1 {
@@ -1325,5 +1325,200 @@ func TestLiveOldSuccessRevalidatesDespiteHint(t *testing.T) {
 	}
 	if reqs := page.requests(); len(reqs) != 2 || reqs[1].Get("If-None-Match") != etagV1 {
 		t.Fatalf("old success was not revalidated conditionally: %+v", reqs)
+	}
+}
+
+// pullGap is past the 24 h feed revisit and well short of the 30 d hymn revisit.
+const pullGap = 2 * 24 * time.Hour
+
+func TestLiveNewerFeedHintPullsRevisitForward(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+
+	clock.time = clock.now().Add(pullGap)
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	page.changed.Store(true)
+	start := clock.now()
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Advanced != 1 || sum.Saved != 1 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	if reqs := page.requests(); len(reqs) != 2 || reqs[1].Get("If-None-Match") != etagV1 {
+		t.Fatalf("pulled re-fetch was not conditional: %+v", reqs)
+	}
+	wantNextFrom(t, urlAt(t, s, base+hymnPrefix+"1"), start, hymnRevisit)
+}
+
+func TestLiveOlderFeedHintKeepsRevisit(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+	before := urlAt(t, s, base+hymnPrefix+"1")
+
+	clock.time = clock.now().Add(pullGap)
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Advanced != 0 || w.count(hymnPrefix+"1") != 1 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	after := urlAt(t, s, base+hymnPrefix+"1")
+	if !after.NextFetchAt.Equal(before.NextFetchAt) {
+		t.Fatalf("next fetch moved from %v to %v for an old hint", before.NextFetchAt, after.NextFetchAt)
+	}
+}
+
+func TestLiveNewerFeedHintSkipsUnsuccessfulHymn(t *testing.T) {
+	cases := []struct {
+		name    string
+		missing bool                                   // run 1 answers 404
+		record  func(now time.Time) state.FetchOutcome // applied after run 1, nil for none
+	}{
+		{name: "never succeeded", missing: true},
+		{name: "failure after success", record: func(now time.Time) state.FetchOutcome {
+			return state.FetchOutcome{Kind: state.FetchFailure, HTTPStatus: http.StatusInternalServerError,
+				FetchedAt: now, NextFetchAt: now.Add(5 * 24 * time.Hour)}
+		}},
+		{name: "missing after success", record: func(now time.Time) state.FetchOutcome {
+			return state.FetchOutcome{Kind: state.FetchMissing, HTTPStatus: http.StatusNotFound,
+				FetchedAt: now, NextFetchAt: now.Add(missingRevisit)}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &wire{}
+			feed := &feedSwitch{}
+			page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+			base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+				return liveSite(t, w, feedHymnPages(base, feed, page))
+			})
+			feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+			s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+			cfg := liveConfig(feedSource(base))
+			page.missing.Store(tc.missing)
+			mustRun(t, s, cfg, opt)
+			if tc.record != nil {
+				id := urlAt(t, s, base+hymnPrefix+"1").ID
+				if err := s.RecordFetch(t.Context(), id, tc.record(clock.now())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := urlAt(t, s, base+hymnPrefix+"1")
+			requests := w.count(hymnPrefix + "1")
+
+			page.missing.Store(false)
+			clock.time = clock.now().Add(pullGap)
+			feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+			sum := mustRun(t, s, cfg, opt)
+			if sum.Advanced != 0 || w.count(hymnPrefix+"1") != requests {
+				t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+			}
+			after := urlAt(t, s, base+hymnPrefix+"1")
+			if !after.NextFetchAt.Equal(before.NextFetchAt) {
+				t.Fatalf("next fetch moved from %v to %v", before.NextFetchAt, after.NextFetchAt)
+			}
+		})
+	}
+}
+
+func TestLiveHintAfterSameRunFetchDoesNotRepeatHymn(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	pages := map[string]*hymnPage{
+		"1": {title: "Bài một", etag: etagV1, lastMod: lastModHeader},
+		"2": {title: "Bài hai"},
+		"3": {title: "Bài ba"},
+	}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		handlers := feedHymnPages(base, feed, pages["1"])
+		handlers[hymnPrefix+"2"] = pages["2"].serve
+		handlers[hymnPrefix+"3"] = pages["3"].serve
+		return liveSite(t, w, handlers)
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour),
+		hymnPrefix+"1", hymnPrefix+"2", hymnPrefix+"3"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+
+	// Hymns are due before the feed, and the feed becomes due after the first hymn's pacing wait.
+	now := clock.now().Add(pullGap)
+	clock.time = now
+	for _, p := range []string{hymnPrefix + "1", hymnPrefix + "2", hymnPrefix + "3"} {
+		if err := s.DeferURL(t.Context(), urlAt(t, s, base+p).ID, now.Add(-time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeferURL(t.Context(), urlAt(t, s, base+feedPath).ID, now.Add(6*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	feed.set(http.StatusOK, updatedAtomFeed(base, now.Add(30*time.Minute),
+		hymnPrefix+"1", hymnPrefix+"2", hymnPrefix+"3"))
+	pages["1"].changed.Store(true)
+
+	n := w.total()
+	sum := mustRun(t, s, cfg, opt)
+	order := w.since(n)
+	hi, fi := slices.Index(order, hymnPrefix+"1"), slices.Index(order, feedPath)
+	if hi < 0 || fi < 0 || hi > fi {
+		t.Fatalf("request order %v, want hymn 1 before the feed", order)
+	}
+	hymnOneRequests := 0
+	for _, uri := range order {
+		if uri == hymnPrefix+"1" {
+			hymnOneRequests++
+		}
+	}
+	if hymnOneRequests != 1 || sum.Advanced != 0 {
+		t.Fatalf("summary %+v, hymn 1 requested %d times in run 2, order %v", sum, hymnOneRequests, order)
+	}
+	h := urlAt(t, s, base+hymnPrefix+"1")
+	if h.FailureCount != 0 || h.LastFetchKind != state.FetchSuccess {
+		t.Fatalf("hymn 1 after run 2: failures %d, kind %q", h.FailureCount, h.LastFetchKind)
+	}
+}
+
+func TestLiveFutureFeedHintPullsAtMostOnce(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(30*time.Minute), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+
+	clock.time = clock.now().Add(pullGap)
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Advanced != 1 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("run 2 summary %+v, wire %+v", sum, w.uris)
+	}
+	if reqs := page.requests(); len(reqs) != 2 || reqs[1].Get("If-None-Match") != etagV1 {
+		t.Fatalf("pulled re-fetch was not conditional: %+v", reqs)
+	}
+	afterRun2 := urlAt(t, s, base+hymnPrefix+"1")
+
+	clock.time = clock.now().Add(pullGap)
+	sum = mustRun(t, s, cfg, opt)
+	if sum.Advanced != 0 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("run 3 summary %+v, wire %+v", sum, w.uris)
+	}
+	if after := urlAt(t, s, base+hymnPrefix+"1"); !after.NextFetchAt.Equal(afterRun2.NextFetchAt) {
+		t.Fatalf("next fetch moved from %v to %v in run 3", afterRun2.NextFetchAt, after.NextFetchAt)
 	}
 }
