@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ const (
 	textPlain    = "text/plain; charset=utf-8"
 	atomType     = "application/atom+xml"
 	longSpan     = 10 * time.Hour
+	shortRun     = 30 * time.Minute // under the 1 h backoff, so the run-end clamp does not apply
 	stateFile    = "state.sqlite"
 )
 
@@ -663,7 +665,9 @@ func TestLiveHTTPErrorStatusesAreRecorded(t *testing.T) {
 				})
 			})
 			s := testStore(t, filepath.Join(t.TempDir(), stateFile))
-			sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, hymnPrefix+"1")), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+			cfg := liveConfig(fixtureSource(base, hymnPrefix+"1"))
+			cfg.MaxDuration = shortRun
+			sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
 			if err != nil || sum.Outcome != OutcomeDone {
 				t.Fatalf("summary %+v, %v", sum, err)
 			}
@@ -743,7 +747,9 @@ func TestLiveUnreachableSourceStopsAfterThreeFailures(t *testing.T) {
 	path := filepath.Join(t.TempDir(), stateFile)
 	s := testStore(t, path)
 	seeds := []string{hymnPrefix + "1", hymnPrefix + "2", hymnPrefix + "3", hymnPrefix + "4"}
-	sum, err := runLive(t.Context(), s, liveConfig(fixtureSource(base, seeds...)), slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	cfg := liveConfig(fixtureSource(base, seeds...))
+	cfg.MaxDuration = shortRun
+	sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
 	if err != nil || sum.Outcome != OutcomeSourcesStopped {
 		t.Fatalf("summary %+v, %v", sum, err)
 	}
@@ -847,5 +853,61 @@ func TestFetcherCapsFromConfig(t *testing.T) {
 		if _, err := NewFetcher(t.Context(), s, "caps", cfg); err == nil {
 			t.Fatalf("negative cap accepted: %+v", cfg)
 		}
+	}
+}
+
+// A transient 500 in a long run must not be denied for 30 d, nor retried inside the run.
+func TestLiveTransientFailureInLongRunRecovers(t *testing.T) {
+	w := &wire{}
+	var hits atomic.Int32
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		pages := map[string]http.HandlerFunc{
+			robotsPath: respond(200, textPlain, "User-agent: *\nCrawl-delay: 1000\n"),
+			hymnPrefix + "a": func(rw http.ResponseWriter, r *http.Request) {
+				if hits.Add(1) == 1 {
+					respond(http.StatusInternalServerError, textHTML, "try later")(rw, r)
+					return
+				}
+				respond(200, textHTML, hymnHTML("Lại", "Lời lại"))(rw, r)
+			},
+		}
+		for i := 1; i <= 6; i++ {
+			pages[fmt.Sprintf("%s%d", hymnPrefix, i)] = respond(200, textHTML, hymnHTML("Bài", "Lời"))
+		}
+		return liveSite(t, w, pages)
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	seeds := []string{hymnPrefix + "a"}
+	for i := 1; i <= 6; i++ {
+		seeds = append(seeds, fmt.Sprintf("%s%d", hymnPrefix, i))
+	}
+	cfg := liveConfig(fixtureSource(base, seeds...))
+	cfg.MaxDuration = 24 * time.Hour
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	start := clock.now()
+	sum, err := runLive(t.Context(), s, cfg, logger, opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("first run %+v, %v", sum, err)
+	}
+	if w.count(hymnPrefix+"a") != 1 {
+		t.Fatalf("A requested %d times in run 1, want 1", w.count(hymnPrefix+"a"))
+	}
+	a := urlAt(t, s, base+hymnPrefix+"a")
+	if a.NextFetchAt.Before(start.Add(24*time.Hour)) || !a.NextFetchAt.Before(start.Add(48*time.Hour)) {
+		t.Fatalf("A next fetch %v, want about start+24h (%v), not the 30 d denial", a.NextFetchAt, start.Add(24*time.Hour))
+	}
+
+	clock.time = a.NextFetchAt.Add(time.Second)
+	sum, err = runLive(t.Context(), s, cfg, logger, opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("second run %+v, %v", sum, err)
+	}
+	if w.count(hymnPrefix+"a") != 2 {
+		t.Fatalf("A requested %d times across runs, want 2", w.count(hymnPrefix+"a"))
+	}
+	if _, ok := activeHymns(t, s)[base+hymnPrefix+"a"]; !ok {
+		t.Fatal("A was not stored on recovery")
 	}
 }
