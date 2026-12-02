@@ -7,9 +7,9 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
 | T1 | Robots TTL counts from our own receipt; delete diagnostic tests | review approved locally, head de7f1e7 on `fix/robots-ttl-from-receipt` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR; then CI green → `gh pr ready` |
-| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | plan done, implementing on `feature/T6-fts5-snippets` | – | – | stacea, then chacea, then draft PR |
+| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | code pushed on `feature/T6-fts5-snippets`, chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
 | T2 | Source config v2; owns the selector grammar (`config.Selector`) | code pushed on `feature/T2-source-config-v2` (b6126a4), chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
-| T3 | Discovery parsers with no network access | code pushed on `t3-discovery-parsers` (0723bb7), chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
+| T3 | Discovery parsers with no network access | review approved locally (2 rounds), CI green, head ccfdca3 on `t3-discovery-parsers` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR; then `gh pr ready` |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | waiting on T2 | – | T2 merged | start when T2 merges |
 | T4 | Generic extractor | waiting on T2 | – | T2 merged | start when T2 merges |
 | T8 | SearXNG-compatible `/search` returning JSON | waiting on T6, T10 | – | T6 and T10 merged | start when both merge |
@@ -24,6 +24,7 @@ Overlaps (soft):
 - T6 design (for T10, T8): `hymn_fts` becomes external-content over `documents` (new `authors`/`lyrics` display columns); snapshot SchemaVersion 1→2; bounded lyric snippet (≤24 tokens) shown, full lyrics never, metadata-only gets no snippet. `Result.Domain`, `Result.Snippet []SnippetPart{Text, Match}`, `Result.SnippetText()` (plain, for T8 `content`). T10 rebases on T6, takes SchemaVersion 3, and lets mode `text` get snippets; for `text`, `document.Lyrics` must be byte-identical to the string passed to `normalize.Text` for the FTS lyrics column, or highlights drift. T6 leaves T10's area alone (source filter, `SameOriginLink`, `Open`/`checkReady`/`Metadata`, provenance).
 - T2 API (for T4, T5a): `config.Selector{Kind, Name}`, `config.ParseSelector`, `Selector.Matches(*html.Node)`, `Source.Content`/`.Exclude []Selector`, `Source.Follow`/`.Pages *regexp.Regexp`, `Source.Seeds`, `Source.Sitemaps == config.SitemapsRobots`, `Source.UserAgent`.
 - T5a: a robots response that still gets TTL 0 (`no-cache`, `max-age=0`, `Expires` ≤ `Date`) authorizes only one page per run (2nd fetch → "URL already attempted in this run"). Only truongca's `Age` header is known; other headers need a live check (minh's call).
+- T3 notes for T5a: links are kept only when scheme+host equal the document URL (a feed with `http://`/`www.` variants gives empty `Pages` and high `Skipped`: origin mismatch, not an empty feed); XML results are not filtered by `LinkRules`, so apply `Classify` to sitemap/feed entries; the fetcher's `parseTarget` rejects some URLs `discoverLink` accepts (encoded delimiters, raw query chars) but never rewrites them.
 - T5a: Blogger `atom.xml?max-results=500` feeds carry full post content and may exceed the 5 MiB XML cap in the fetcher and T3 parser; T5a must handle that (e.g. smaller `max-results` or a raised cap for feeds).
 - T9 and T8 both touch `cmd/hymnserve`. T8 adds routes in `internal/web`; T9 changes only the `-listen` check and adds the Containerfile.
 - Migrations: T10 takes `0004`; T5b takes `0005` if it needs one.
