@@ -12,11 +12,11 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T3 | Discovery parsers with no network access | merged (438f977) | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | done |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | merged (9fe56d7) | [#6](https://github.com/nqminhuit/msearch/pull/6) | – | done |
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
-| T8 | SearXNG-compatible `/search` returning JSON | reviewed; rebasing on master for README conflict with T9 | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | rebase, green CI, minh confirms merge in T8 pane |
+| T8 | SearXNG-compatible `/search` returning JSON | merged (aa14dcc) | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | done |
 | T5a | `hymncrawl` live crawl loop, resume, caps | merged (5b4ce34) | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | done |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | starting | – | – | plan |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
-| T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
+| T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b | – | T5b merged (T8 merged); minh approves live fetches | – |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
