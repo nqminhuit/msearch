@@ -96,6 +96,7 @@ type liveRun struct {
 	sources []*liveSource
 	sum     LiveSummary
 	classes [5]int64
+	runEnd  time.Time // nothing is rescheduled before this: a URL is attempted once per run
 }
 
 func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *slog.Logger, opt fetchOptions) (LiveSummary, error) {
@@ -198,6 +199,7 @@ func (r *liveRun) run(ctx context.Context, runID string, cfg LiveConfig, opt fet
 	}
 	defer f.Close()
 	r.f = f
+	r.runEnd = roundUpSecond(r.now().Add(f.opt.run))
 	if end, err := r.seed(ctx); end != "" || err != nil {
 		return r.endOf(ctx, end, err)
 	}
@@ -398,6 +400,9 @@ func (r *liveRun) handleStop(ctx context.Context, s *liveSource, err error) (han
 	return false, "", nil
 }
 
+// notBefore keeps a URL's next fetch outside the current run.
+func (r *liveRun) notBefore(t time.Time) time.Time { return maxTime(t, r.runEnd) }
+
 func backoff(now time.Time, failures int64) time.Time {
 	return roundUpSecond(now.Add(min(time.Hour<<min(failures, 8), maxBackoff)))
 }
@@ -431,11 +436,13 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		return r.store.RecordFetch(ctx, u.ID, out)
 	}
 	failure := func(status int, next time.Time) (string, error) {
-		return "", record(state.FetchOutcome{Kind: state.FetchFailure, HTTPStatus: status, NextFetchAt: next})
+		return "", record(state.FetchOutcome{Kind: state.FetchFailure, HTTPStatus: status, NextFetchAt: r.notBefore(next)})
 	}
 	switch {
-	case errors.Is(err, ErrRobotsDisallowed), errors.Is(err, ErrDestination), errors.Is(err, ErrAlreadyAttempted):
+	case errors.Is(err, ErrRobotsDisallowed), errors.Is(err, ErrDestination):
 		return failure(0, roundUpSecond(now.Add(deniedRevisit)))
+	case errors.Is(err, ErrAlreadyAttempted):
+		return failure(0, backoff(now, u.FailureCount))
 	case res.Status == 0, err != nil && !errors.Is(err, ErrResponse) && !errors.Is(err, ErrRedirect):
 		// No usable response (network, TLS, timeout, or a failure on a later hop).
 		r.logger.Warn("request failed without a response", "source", s.ID, "url", u.URL, "error", err)
@@ -456,7 +463,7 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		return failure(responseStatus(res.Status), roundUpSecond(maxTime(backoff(now, u.FailureCount), res.PauseUntil)))
 	case res.Status == http.StatusNotFound || res.Status == http.StatusGone:
 		return "", record(state.FetchOutcome{Kind: state.FetchMissing, HTTPStatus: res.Status,
-			NextFetchAt: roundUpSecond(now.Add(missingRevisit))})
+			NextFetchAt: r.notBefore(roundUpSecond(now.Add(missingRevisit)))})
 	case res.Status != http.StatusOK || err != nil:
 		return failure(responseStatus(res.Status), backoff(now, u.FailureCount))
 	}
@@ -469,7 +476,7 @@ func (r *liveRun) handleOK(ctx context.Context, s *liveSource, u state.URLState,
 		r.sum.ParserFailures++
 		r.logger.Warn("response could not be parsed", "source", s.ID, "url", res.URL, "error", cause)
 		return r.store.RecordFetch(ctx, id, state.FetchOutcome{Kind: state.FetchParserFailure, HTTPStatus: http.StatusOK,
-			FetchedAt: now, NextFetchAt: backoff(now, u.FailureCount)})
+			FetchedAt: now, NextFetchAt: r.notBefore(backoff(now, u.FailureCount))})
 	}
 	final := res.URL
 	if u.Kind != state.URLKindHymn {
@@ -512,7 +519,7 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 		r.logger.Warn("content selectors matched nothing (template drift?)", "source", s.ID, "url", res.URL)
 	}
 	out := state.FetchOutcome{Kind: state.FetchSuccess, HTTPStatus: http.StatusOK, FetchedAt: now,
-		NextFetchAt: roundUpSecond(now.Add(hymnRevisit))}
+		NextFetchAt: r.notBefore(roundUpSecond(now.Add(hymnRevisit)))}
 	if res.Validators.URL == res.URL {
 		out.ETag, out.LastModified = res.Validators.ETag, res.Validators.LastModified
 	}
@@ -580,7 +587,7 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 		}
 	}
 	return r.store.RecordFetch(ctx, u.ID, state.FetchOutcome{Kind: state.FetchSuccess, HTTPStatus: http.StatusOK,
-		FetchedAt: now, NextFetchAt: roundUpSecond(now.Add(discoveryRevisit))})
+		FetchedAt: now, NextFetchAt: r.notBefore(roundUpSecond(now.Add(discoveryRevisit)))})
 }
 
 type discovered struct{ url, kind string }
