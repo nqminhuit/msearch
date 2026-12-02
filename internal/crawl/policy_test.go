@@ -47,7 +47,7 @@ func TestRobotsCacheUsesExactIdentityAndRevalidatesWithoutExtendingShortTTL(t *t
 		t.Fatalf("did not reuse fresh policy: %v, requests=%d", err, robotRequests.Load())
 	}
 	entry, err := s.ReadRobots(t.Context(), srv.URL, testAgent)
-	if err != nil || !entry.ExpiresAt.Equal(entry.FetchedAt.Add(110*time.Second)) {
+	if err != nil || !entry.ExpiresAt.Equal(entry.FetchedAt.Add(120*time.Second)) {
 		t.Fatalf("wrong cache TTL: %+v, %v", entry, err)
 	}
 	clock.time = entry.ExpiresAt
@@ -57,7 +57,7 @@ func TestRobotsCacheUsesExactIdentityAndRevalidatesWithoutExtendingShortTTL(t *t
 		t.Fatalf("robot conditional refresh: %v", err)
 	}
 	updated, err := s.ReadRobots(t.Context(), srv.URL, testAgent)
-	if err != nil || updated.ExpiresAt.Sub(updated.FetchedAt) > 110*time.Second || updated.ETag != tag || string(updated.Body) != string(entry.Body) {
+	if err != nil || updated.ExpiresAt.Sub(updated.FetchedAt) > 120*time.Second || updated.ETag != tag || string(updated.Body) != string(entry.Body) {
 		t.Fatalf("revalidation widened TTL or changed body: %+v, %v", updated, err)
 	}
 	cfg.UserAgent = "DifferentCrawler/1.0"
@@ -112,5 +112,77 @@ func TestRobotsAmbiguityBackoffAndNoStore(t *testing.T) {
 				t.Fatalf("backoff not preserved on restart: %v", err)
 			}
 		})
+	}
+}
+
+const (
+	headerAge          = "Age"
+	headerCacheControl = "Cache-Control"
+	headerDate         = "Date"
+	headerExpires      = "Expires"
+	headerVary         = "Vary"
+	cdnStaleAge        = "616345"
+)
+
+func TestRobotsFreshness(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-616345 * time.Second)
+	oldDate := old.Format(http.TimeFormat)
+	nowDate := now.Format(http.TimeFormat)
+	for _, tc := range []struct {
+		name     string
+		header   http.Header
+		wantTTL  time.Duration
+		wantStop bool
+	}{
+		{"large age is ignored", http.Header{headerAge: {cdnStaleAge}}, 24 * time.Hour, false},
+		{"old date is ignored", http.Header{headerAge: {cdnStaleAge}, headerDate: {oldDate}}, 24 * time.Hour, false},
+		{"max-age counts from receipt", http.Header{headerAge: {cdnStaleAge}, headerDate: {oldDate}, headerCacheControl: {"max-age=120"}}, 120 * time.Second, false},
+		{"expires minus date counts from receipt", http.Header{headerAge: {cdnStaleAge}, headerDate: {oldDate}, headerExpires: {old.Add(2 * time.Hour).Format(http.TimeFormat)}}, 2 * time.Hour, false},
+		{"max-age is capped at a day", http.Header{headerCacheControl: {"max-age=172800"}}, 24 * time.Hour, false},
+		{"quoted s-maxage", http.Header{headerCacheControl: {`s-maxage="3600"`}}, time.Hour, false},
+		{"invalid expires", http.Header{headerExpires: {"0"}}, 0, false},
+		{"expires before date", http.Header{headerDate: {nowDate}, headerExpires: {now.Add(-time.Hour).Format(http.TimeFormat)}}, 0, false},
+		{"missing date uses now", http.Header{headerExpires: {now.Add(time.Hour).Format(http.TimeFormat)}}, time.Hour, false},
+		{"no-cache", http.Header{headerAge: {cdnStaleAge}, headerCacheControl: {"no-cache"}}, 0, false},
+		{"no-store", http.Header{headerAge: {cdnStaleAge}, headerCacheControl: {"no-store"}}, 0, true},
+		{"vary on cookie", http.Header{headerVary: {"Cookie"}}, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ttl, noStore := robotsFreshness(tc.header, now)
+			if ttl != tc.wantTTL || noStore != tc.wantStop {
+				t.Fatalf("robotsFreshness() = (%v, %v), want (%v, %v)", ttl, noStore, tc.wantTTL, tc.wantStop)
+			}
+		})
+	}
+}
+
+func TestRobotsLargeCDNAgeStaysFreshForADay(t *testing.T) {
+	var robotRequests atomic.Int32
+	var fixtureClock *fetchTestClock
+	srv, cfg, fixtureClock, opt := offlineFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/robots.txt" {
+			fixtureHTML(w, "<p>fixture</p>")
+			return
+		}
+		robotRequests.Add(1)
+		w.Header().Set(headerAge, cdnStaleAge)
+		w.Header().Set(headerCacheControl, "max-age=86400")
+		w.Header().Set(headerDate, fixtureClock.time.Add(-616345*time.Second).Format(http.TimeFormat))
+		fixtureRobots(w, "User-agent: *\nAllow: /\n")
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	f := testFetcher(t, s, "cdn", cfg, opt)
+	for _, path := range []string{"/approved/one", "/approved/two"} {
+		if _, err := fetchHTML(t, f, srv.URL+path); err != nil {
+			t.Fatalf("fetch %s: %v", path, err)
+		}
+	}
+	if n := robotRequests.Load(); n != 1 {
+		t.Fatalf("stale-on-arrival policy refetched: requests=%d", n)
+	}
+	entry, err := s.ReadRobots(t.Context(), srv.URL, testAgent)
+	if err != nil || !entry.ExpiresAt.Equal(entry.FetchedAt.Add(24*time.Hour)) {
+		t.Fatalf("wrong cache TTL: %+v, %v", entry, err)
 	}
 }
