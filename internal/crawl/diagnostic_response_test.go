@@ -335,9 +335,6 @@ func diagnosticChallenge(body []byte) bool {
 	return false
 }
 
-// A permissive parser default on an empty or unrelated text response is not
-// sufficient evidence for this diagnostic. Require an identifiable applicable
-// group as well as the strict parser's permission decisions.
 func diagnosticRobotsText(body []byte) bool {
 	if diagnosticChallenge(body) {
 		return false

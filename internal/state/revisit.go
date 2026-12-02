@@ -19,8 +19,6 @@ const (
 	URLKindHymn    = "hymn"
 )
 
-// URLSeed describes a discovered, caller-canonicalized URL. Queueing is
-// bookkeeping, not a destination or permission check.
 type URLSeed struct {
 	SourceID     string
 	URL          string

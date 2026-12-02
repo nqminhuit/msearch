@@ -9,10 +9,6 @@ import (
 	"time"
 )
 
-// RobotsCache is a cache entry keyed by the caller-canonicalized HTTP origin
-// and user-agent policy identity. Unlike request budgets, these entries do
-// distinguish scheme and port. Optional times are zero if unset. The caller
-// interprets cache freshness, retry state and permission to fetch.
 type RobotsCache struct {
 	Origin       string
 	UserAgent    string
@@ -26,7 +22,6 @@ type RobotsCache struct {
 	FailureCount int64
 }
 
-// ReadRobots returns the entry for the exact key, or sql.ErrNoRows.
 func (s *Store) ReadRobots(ctx context.Context, origin, userAgent string) (RobotsCache, error) {
 	entry := RobotsCache{Origin: origin, UserAgent: userAgent}
 	var fetched, expires sql.NullInt64
@@ -45,10 +40,6 @@ func (s *Store) ReadRobots(ctx context.Context, origin, userAgent string) (Robot
 	return entry, nil
 }
 
-// SaveRobots replaces an entry; the caller must carry forward any usable body
-// or validators it wants to retain after a conditional response or a failure.
-// The body is bounded to 512 KiB. This method does not apply policy or debit a
-// request, and it never changes a host-wide pause.
 func (s *Store) SaveRobots(ctx context.Context, entry RobotsCache) error {
 	origin, err := webURL(entry.Origin)
 	if err != nil || origin.Path != "" || strings.ContainsAny(entry.Origin, "?#") || !nonblankText(entry.UserAgent) ||

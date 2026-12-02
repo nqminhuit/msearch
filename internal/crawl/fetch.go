@@ -1,5 +1,3 @@
-// Package crawl provides a run-scoped, permission-scoped HTTP GET fetcher.
-// It does not discover URLs, grant source permission, or schedule queue retries.
 package crawl
 
 import (

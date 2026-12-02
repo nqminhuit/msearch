@@ -1,5 +1,3 @@
-// Package robots evaluates an origin's robots.txt without performing I/O.
-// Its decisions never grant source permission or establish URL safety.
 package robots
 
 import (
@@ -51,9 +49,6 @@ func (p *Policy) Sitemaps() []string {
 	return slices.Clone(p.sitemaps)
 }
 
-// Allowed checks the escaped path and query, excluding any fragment. It
-// denies malformed or over-limit targets and denies on exhausted match work.
-// The caller must separately check the origin, destination, and permission.
 func (p *Policy) Allowed(u *url.URL) bool {
 	if p == nil || !p.parsed || u == nil || u.Opaque != "" ||
 		len(u.Path) > MaxRequestTargetBytes || len(u.RawPath) > MaxRequestTargetBytes ||
