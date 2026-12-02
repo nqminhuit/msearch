@@ -1,0 +1,14 @@
+{
+  "name": "msearch",
+  "cwd": "/opt/minh/test/msearch",
+  "layout": "main-vertical",
+  "stop": "/m-handoff",
+  "sessions": [
+    {
+      "name": "msearch-conductor",
+      "agent": "conductor",
+      "start": "read @/opt/minh/test/msearch/docs/handoff/msearch.md and plan with me",
+      "stop": "Bring the board up to date and write the Conductor handoff section, then stop."
+    }
+  ]
+}

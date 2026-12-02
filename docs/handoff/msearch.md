@@ -1,0 +1,75 @@
+# msearch handoff
+
+## Board
+
+Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master`; only minh merges. Each task has its own branch off `master` and follows the stacea → chacea → review flow.
+
+| Ticket | Goal | State | PR | Blocker | Next |
+|---|---|---|---|---|---|
+| T1 | Robots TTL counts from our own receipt; delete diagnostic tests | starting | – | – | plan |
+| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | starting | – | – | plan |
+| T2 | Source config v2; owns the selector grammar (`config.Selector`) | starting | – | – | plan |
+| T3 | Discovery parsers with no network access | starting | – | – | plan |
+| T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | waiting on T2 | – | T2 merged | start when T2 merges |
+| T4 | Generic extractor | waiting on T2 | – | T2 merged | start when T2 merges |
+| T8 | SearXNG-compatible `/search` returning JSON | waiting on T6, T10 | – | T6 and T10 merged | start when both merge |
+| T5a | `hymncrawl` live crawl loop, resume, caps | waiting on T1–T4, T10 | – | T1, T2, T3, T4, T10 merged | start when all merge |
+| T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
+| T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on T8 PR | – | T8 has a PR; SearXNG podman network and alias from minh | ask minh for the network and alias |
+| T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
+
+Overlaps (soft):
+- T6 and T10 both edit `internal/search/search.go`. T6 owns the query and snippet columns; T10 owns the source filter and `Open`/metadata. Whichever merges second rebases.
+- T3 and T2: T3's parsers take compiled `*regexp.Regexp` values and don't import config types. Existing URL safety helpers are in `internal/sources/links.go`.
+- T9 and T8 both touch `cmd/hymnserve`. T8 adds routes in `internal/web`; T9 changes only the `-listen` check and adds the Containerfile.
+- Migrations: T10 takes `0004`; T5b takes `0005` if it needs one.
+
+## Task
+
+msearch v1 is a personal, local SearXNG replacement for Vietnamese hymn searches. Owner: minh. No ticket.
+
+## Done
+
+- Already in `master`: FTS5 index and search, the HTML server, the fetcher (robots, pacing, budgets, revisit queue), synthetic fixtures. The fetcher isn't connected to any command-line tool yet.
+
+## Context for continuing
+
+- **Goal:** SearXNG's upstream engines rate-limit the owner. msearch crawls like a search engine: obeys robots.txt, one request per 5 s per host, no permission checks. Results are a title, URL and snippet linking to the original page. It stays personal and local; never publish the index.
+- **Sources:** truongca.com (hymn categories only) and dieuca.net. More will be added through config. Extraction is generic first.
+- **Real pages:**
+  - dieuca: robots.txt lists 14 `atom.xml?redirect=false&start-index=N&max-results=500` sitemaps (7,926 posts). Each feed entry has `link rel=alternate`, `updated` and `category`. Posts have `h1.entry-title` ("TITLE – Composer") and `#post-body`. `/feeds/` and `/search` are disallowed.
+  - truongca: robots.txt has no sitemap and disallows `/download/`, `/video/` and `/ask.php`. Listings are `/theloai/<cat>?p=N`; pages are `/nhac/<id>-<slug>`. Page markup: `h1 strong` holds the title, `i.author` the composer, and the lyrics follow the `h2` "Lời lyrics".
+- **Robots freshness bug:** `robotsFreshness` (`internal/crawl/policy.go`) subtracts the CDN `Age` header (truongca sends `Age: 616345`) from the 24 h limit, so the policy counts as stale on arrival. This caused both earlier `policy-freshness` stops.
+- **Synthetic-only pipeline:** `index/build.go` rejects non-`synthetic` sources and non-`.invalid` origins; `state/hymns.go` empties lyrics unless the mode is synthetic; `search.go` drops non-synthetic results; snapshot `Metadata` has a single `SourceOrigin`; migration `0002` restricts `lyric_mode` to `synthetic`/`metadata-only` with a CHECK. T10 removes these limits for configured HTTPS sources.
+- **Kept:** the `state.sqlite` → read-only `search.sqlite` split. Generic text goes into the existing `title`/`lyrics` columns.
+
+## Task specs
+
+- **T1:** delete `internal/crawl/diagnostic*_test.go`. Make robots TTL count from our own receipt, ignoring `Age` and capped at 24 h. Add a test with a large `Age`.
+- **T6:** results use FTS5 `snippet()` with highlights, show the domain, and link to the source.
+- **T2:** source config v2.
+  - Fields: `id`, real HTTPS `origin`, `user_agent` (`msearch/0.1`), `seeds`, `sitemaps: "robots"`, `follow` and `pages` regexes, and `content`/`exclude` selectors (`#id`, `.class` and `tag` only, parsed into a `config.Selector` type that T4 uses; x/net/html, no new dependency).
+  - Synthetic mode stays.
+- **T3:** discovery parsers with no network access: sitemap, sitemap index, Atom/RSS (link + `updated`), and HTML links filtered by `follow`/`pages`.
+- **T10:** new `lyric_mode` `text` (config, migration `0004` rebuilding the CHECK, state, index build, search). Real HTTPS origins from config are allowed; snapshot metadata records every source and its origin; search links are checked against their own source's origin. Synthetic and metadata-only keep working.
+- **T4:** generic extractor.
+  - Title from `h1`, falling back to `<title>`.
+  - Text from `content`, or else the body minus nav, header, footer, aside, script, style and form.
+- **T5a:** `hymncrawl -config -state` live crawl loop on top of `Fetcher`, the revisit queue and `urls.kind`. Resumes after Ctrl-C and takes `-max-requests`/`-max-duration` caps. Fixture mode stays.
+- **T5b:** skip unchanged pages using the feed's `updated` time or conditional GET.
+- **T8:** SearXNG-compatible `GET`/`POST /search`.
+  - Accepts `q`, `pageno` and `format=json`; other parameters are ignored.
+  - JSON has `query`, `number_of_results`, and `results[]` with `url`, `title`, `content` (plain text), `engine` (= source id), `engines`, `score`, `category: "general"`, `parsed_url`, `positions` and `publishedDate: null`. `answers`, `corrections`, `infoboxes`, `suggestions` and `unresponsive_engines` are empty arrays.
+  - With no `format`, it returns HTML.
+- **T9:** Containerfile with the three binaries and a data volume. `-listen 0.0.0.0:8080` must be passed explicitly; the default stays loopback. SearXNG's podman network and alias come from minh.
+- **T7:** write the real `sources.json` and update the README. Run a trial capped at about 50 requests and check the results. The owner then runs the full crawl, about half a day.
+
+## Watch out
+
+- Never commit real page HTML or lyrics, because the repo has a remote. Fixtures must be invented pages that copy each site's markup.
+- Never fetch `/download/`, PDFs or audio; only link to them.
+- `Fetcher` serializes every `Fetch` call, so two hosts don't speed up the crawl in v1.
+- `hymnserve` currently refuses non-loopback addresses (for T9).
+- Only `json` is confirmed. Add `rss`/`csv` only if an app needs them.
+- SearXNG isn't visible in this user's `podman ps`.
+- There is CI (`.github/workflows/test.yml`); chacea runs only targeted tests.
