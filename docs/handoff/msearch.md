@@ -6,7 +6,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
-| T1 | Robots TTL counts from our own receipt; delete diagnostic tests | review approved locally, head de7f1e7 on `fix/robots-ttl-from-receipt` | – | – | open draft PR, check diff and CI, `gh pr ready` |
+| T1 | Robots TTL counts from our own receipt; delete diagnostic tests | ready for review, CI green, head de7f1e7 | [#4](https://github.com/nqminhuit/msearch/pull/4) | – | minh reviews and merges |
 | T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | ready for review, CI green, head 400fc68 | [#1](https://github.com/nqminhuit/msearch/pull/1) | – | minh reviews and merges |
 | T2 | Source config v2; owns the selector grammar (`config.Selector`) | ready for review, CI green, head 8d9eec2 | [#3](https://github.com/nqminhuit/msearch/pull/3) | – | minh reviews and merges (unblocks T10, T4) |
 | T3 | Discovery parsers with no network access | ready for review, CI green, head ccfdca3 | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | minh reviews and merges |
