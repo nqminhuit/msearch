@@ -2,7 +2,7 @@
 
 This demo imports 14 invented Vietnamese hymn fixtures, builds a read-only SQLite FTS5 search snapshot, and serves a small local HTML interface. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. Search displays the original Vietnamese title, credits, opening line and a short highlighted lyric snippet, never the full lyrics. Each result links to its synthetic source page; asset addresses are shown only as text.
 
-The public CLI is fixture-only: the importer reads local invented HTML, the index builder accepts only that synthetic corpus, and the web server reads only a built snapshot. There is no live crawl mode, scheduled crawl, external browser resource, or JSON API.
+The public CLI is fixture-only: the importer reads local invented HTML, the index builder accepts only that synthetic corpus, and the web server reads only a built snapshot. There is no live crawl mode, scheduled crawl, or external browser resource.
 
 ## Build and check offline
 
@@ -42,6 +42,8 @@ curl -q --noproxy '*' -fsS 'http://127.0.0.1:8080/?q=duc+me' |
 curl -q --noproxy '*' -fsSG --data-urlencode 'q=Đức Mẹ' http://127.0.0.1:8080/ |
   grep -F 'Mảnh Trăng Dành Đức Mẹ'
 ```
+
+`GET` or `POST /search?q=...&format=json` returns SearXNG-style JSON (`url`, `title`, `content`, `engine`); without `format` it returns the HTML page.
 
 When done, stop the server with **Ctrl+C** in the first terminal, then remove that fresh workspace there:
 
