@@ -6,10 +6,10 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
-| T1 | Robots TTL counts from our own receipt; delete diagnostic tests | review approved locally, head de7f1e7 on `fix/robots-ttl-from-receipt` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR; then CI green → `gh pr ready` |
-| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | code pushed on `feature/T6-fts5-snippets`, chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
-| T2 | Source config v2; owns the selector grammar (`config.Selector`) | review approved locally (2 rounds), CI green, head 8d9eec2 on `feature/T2-source-config-v2` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the PR (may open it as ready directly) |
-| T3 | Discovery parsers with no network access | review approved locally (2 rounds), CI green, head ccfdca3 on `t3-discovery-parsers` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR; then `gh pr ready` |
+| T1 | Robots TTL counts from our own receipt; delete diagnostic tests | review approved locally, head de7f1e7 on `fix/robots-ttl-from-receipt` | – | – | open draft PR, check diff and CI, `gh pr ready` |
+| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | review approved locally (2 rounds), head 400fc68 on `feature/T6-fts5-snippets` | – | – | open draft PR, check diff and CI, `gh pr ready` |
+| T2 | Source config v2; owns the selector grammar (`config.Selector`) | review approved locally (2 rounds), CI green, head 8d9eec2 on `feature/T2-source-config-v2` | – | – | open draft PR, check diff and CI, `gh pr ready` |
+| T3 | Discovery parsers with no network access | review approved locally (2 rounds), CI green, head ccfdca3 on `t3-discovery-parsers` | – | – | open draft PR, check diff and CI, `gh pr ready` |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | waiting on T2 | – | T2 merged | start when T2 merges |
 | T4 | Generic extractor | waiting on T2 | – | T2 merged | start when T2 merges |
 | T8 | SearXNG-compatible `/search` returning JSON | waiting on T6, T10 | – | T6 and T10 merged | start when both merge |
@@ -18,10 +18,13 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on T8 PR | – | T8 has a PR; SearXNG podman network and alias from minh | ask minh for the network and alias |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
 
+GitHub: every `gh` command on `nqminhuit/msearch` runs as `GH_CONFIG_DIR=~/.config/gh-personal gh ...` (logged in as nqminhuit). Plain `gh` is minh's work EMU account and cannot reach this repo. Never run `gh auth login/logout/switch`: the keyring is shared and a login once wiped the work account's active token.
+
 Overlaps (soft):
 - T6 and T10 both edit `internal/search/search.go`. T6 owns the query and snippet columns; T10 owns the source filter and `Open`/metadata. Whichever merges second rebases.
 - T3 and T2 (agreed): `follow` and `pages` are single `*regexp.Regexp` values, matched unanchored against the RequestURI (path + `?query`) after the same-origin check; `pages` wins when both match; nil matches nothing. T3 (`internal/sources/discover.go`) does not import config.
 - T6 design (for T10, T8): `hymn_fts` becomes external-content over `documents` (new `authors`/`lyrics` display columns); snapshot SchemaVersion 1→2; bounded lyric snippet (≤24 tokens) shown, full lyrics never, metadata-only gets no snippet. `Result.Domain`, `Result.Snippet []SnippetPart{Text, Match}`, `Result.SnippetText()` (plain, for T8 `content`). T10 rebases on T6, takes SchemaVersion 3, and lets mode `text` get snippets; for `text`, `document.Lyrics` must be byte-identical to the string passed to `normalize.Text` for the FTS lyrics column, or highlights drift. T6 leaves T10's area alone (source filter, `SameOriginLink`, `Open`/`checkReady`/`Metadata`, provenance).
+- T6 heads-ups: SchemaVersion 2 means `search.Open` rejects old `search.sqlite`, so rebuild the index before serving. `snippet()` likely runs for every matching row before `ORDER BY bm25 LIMIT`; T7's trial must time a common-word query, and if it nears the 1 s timeout, rank top-N rowids in a subquery first.
 - T2 API (for T4, T5a): `config.Selector{Kind, Name}`, `config.ParseSelector`, `Selector.Matches(*html.Node)`, `Source.Content`/`.Exclude []Selector`, `Source.Follow`/`.Pages *regexp.Regexp`, `Source.Seeds`, `Source.Sitemaps == config.SitemapsRobots`, `Source.UserAgent`.
 - T5a: a robots response that still gets TTL 0 (`no-cache`, `max-age=0`, `Expires` ≤ `Date`) authorizes only one page per run (2nd fetch → "URL already attempted in this run"). Only truongca's `Age` header is known; other headers need a live check (minh's call).
 - T3 notes for T5a: links are kept only when scheme+host equal the document URL (a feed with `http://`/`www.` variants gives empty `Pages` and high `Skipped`: origin mismatch, not an empty feed); XML results are not filtered by `LinkRules`, so apply `Classify` to sitemap/feed entries; the fetcher's `parseTarget` rejects some URLs `discoverLink` accepts (encoded delimiters, raw query chars) but never rewrites them.
