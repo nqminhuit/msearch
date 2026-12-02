@@ -17,7 +17,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | merged (37703d3) | [#10](https://github.com/nqminhuit/msearch/pull/10) | – | done |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
 | T7 | Real `sources.json`, README, trial of about 50 requests | plan done, no requests yet | – | minh to approve in T7 pane: lyric_mode, config location, ~6 recon requests | recon → offline config → two single-source trials (~50 req) → PR |
-| T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | proposed | – | minh to confirm start time | – |
+| T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | starting | – | – | plan |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
