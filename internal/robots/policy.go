@@ -94,9 +94,9 @@ func (p *Policy) Allowed(u *url.URL) bool {
 var robotsTarget = []uint16{'/', 'r', 'o', 'b', 'o', 't', 's', '.', 't', 'x', 't'}
 
 // Parse compiles a complete, decoded robots.txt for a bare RFC 9309 product
-// token (not the HTTP User-Agent header). A nonempty file must end in a line
-// break. Parse cannot detect a body silently truncated at a line boundary;
-// the caller must check for transport errors and must not pass partial bytes.
+// token (not the HTTP User-Agent header). A missing final line break is
+// accepted; Parse cannot detect truncation, so callers must pass only complete
+// bodies whose transport framing was verified.
 // Ambiguous input returns an error, not a permissive partial policy.
 func Parse(body []byte, productToken string) (*Policy, error) {
 	if !identifier(productToken) {
@@ -107,9 +107,6 @@ func Parse(body []byte, productToken string) (*Policy, error) {
 	}
 	if !utf8.Valid(body) {
 		return nil, fmt.Errorf("robots: body is not UTF-8")
-	}
-	if n := len(body); n > 0 && body[n-1] != '\n' && body[n-1] != '\r' {
-		return nil, fmt.Errorf("robots: body lacks a final line break")
 	}
 	for _, b := range body {
 		if (b < ' ' && b != '\t' && b != '\r' && b != '\n') || b == 0x7f {
@@ -143,12 +140,15 @@ func Parse(body []byte, productToken string) (*Policy, error) {
 	seenSitemap := make(map[string]struct{})
 	rest := strings.TrimPrefix(string(body), "\uFEFF")
 	for lineNumber := 1; rest != ""; lineNumber++ {
-		lineEnd := strings.IndexAny(rest, "\r\n") // final line break checked above
+		lineEnd := strings.IndexAny(rest, "\r\n")
+		if lineEnd < 0 { // the end of the body ends the last line
+			lineEnd = len(rest)
+		}
 		line := rest[:lineEnd]
-		if rest[lineEnd] == '\r' && lineEnd+1 < len(rest) && rest[lineEnd+1] == '\n' {
+		if lineEnd < len(rest) && rest[lineEnd] == '\r' && lineEnd+1 < len(rest) && rest[lineEnd+1] == '\n' {
 			lineEnd++
 		}
-		rest = rest[lineEnd+1:]
+		rest = rest[min(lineEnd+1, len(rest)):]
 		line, _, _ = strings.Cut(line, "#")
 		line = trim(line)
 		if line == "" {
