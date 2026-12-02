@@ -1,4 +1,5 @@
-// hymnserve serves an immutable hymn index on loopback only.
+// hymnserve serves an immutable hymn index. It listens on loopback by default and
+// on a non-loopback address only when -listen says so.
 package main
 
 import (
@@ -40,7 +41,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 	flags := flag.NewFlagSet("hymnserve", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	indexPath := flags.String("index", "", "local immutable search SQLite filename; absent or invalid means not ready")
-	listen := flags.String("listen", defaultListen, "literal IPv4 or bracketed IPv6 loopback with a numeric port")
+	listen := flags.String("listen", defaultListen, "literal IP and numeric port; default loopback, pass e.g. 0.0.0.0:8080 explicitly to listen on all interfaces")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: hymnserve -index PATH [-listen ADDRESS:PORT]")
 		flags.PrintDefaults()
@@ -54,10 +55,11 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
-	addr, err := loopbackAddress(*listen)
+	addr, err := listenAddress(*listen)
 	if err != nil {
 		return err
 	}
+	warnIfExposed(logger, addr)
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -70,19 +72,25 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 	}
 	listener, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(addr))
 	if err != nil {
-		return fmt.Errorf("listen on loopback: %w", err)
+		return fmt.Errorf("listen: %w", err)
 	}
 	defer listener.Close()
 	logger.Info("serving hymn search", "address", listener.Addr().String(), "ready", idx != nil)
 	return serve(ctx, newServer(web.New(idx)), listener)
 }
 
-func loopbackAddress(raw string) (netip.AddrPort, error) {
+func listenAddress(raw string) (netip.AddrPort, error) {
 	addr, err := netip.ParseAddrPort(raw)
-	if err != nil || addr.Addr().Zone() != "" || addr.Addr().Is4In6() || !addr.Addr().IsLoopback() {
-		return netip.AddrPort{}, errors.New("-listen requires a literal loopback with a numeric port, e.g. " + defaultListen + " or [::1]:8080")
+	if err != nil || addr.Addr().Zone() != "" || addr.Addr().Is4In6() || addr.Addr().IsMulticast() {
+		return netip.AddrPort{}, errors.New("-listen requires a literal IP address with a numeric port, e.g. 127.0.0.1:8080, [::1]:8080 or 0.0.0.0:8080")
 	}
 	return addr, nil
+}
+
+func warnIfExposed(logger *slog.Logger, addr netip.AddrPort) {
+	if !addr.Addr().IsLoopback() {
+		logger.Warn("listening on a non-loopback address; anyone who can reach it can search the index", "address", addr.String())
+	}
 }
 
 func openIndex(ctx context.Context, path string, logger *slog.Logger) *search.Index {

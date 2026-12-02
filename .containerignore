@@ -1,0 +1,9 @@
+.git
+bin/
+data/
+downloads/
+dist/
+.local/
+*.sqlite
+*.sqlite-*
+docs/
