@@ -286,8 +286,13 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 		}
 		r, err := f.attempt(ctx, dst, v, limit, media, p.expires)
 		if errors.Is(err, errPolicyExpired) {
-			// Pacing consumed a cached policy's remaining lifetime. Check
-			// again before admitting this hop; no content was debited.
+			// Pacing consumed a cached policy's remaining lifetime. Wait it
+			// out so policy() refetches, then check again; no content was debited.
+			if d := p.expires.Sub(f.opt.now()); d > 0 {
+				if err := f.opt.wait(ctx, d); err != nil {
+					return result, err
+				}
+			}
 			p, err = f.policy(ctx, dst)
 			if err != nil {
 				return result, err
@@ -427,15 +432,17 @@ func (f *Fetcher) admit(ctx context.Context, dst destination, expires time.Time,
 			return &AdmissionError{a}
 		}
 		next := a.RetryAt
+		delta := next.Sub(now)
+		// The run-deadline denial comes first: a refetch could not fit either.
+		if deadline, ok := ctx.Deadline(); ok && delta > 0 && delta >= time.Until(deadline) {
+			return &AdmissionError{state.Admission{Reason: state.DenialHostSpacing, RetryAt: next}}
+		}
 		if !expires.IsZero() && !next.Before(expires) {
 			// Don't use stale policy after waiting, and don't debit content
 			// to see whether a policy revalidation fits in the budget.
 			return errPolicyExpired
 		}
-		if delta := next.Sub(now); delta > 0 {
-			if deadline, ok := ctx.Deadline(); ok && delta >= time.Until(deadline) {
-				return &AdmissionError{state.Admission{Reason: state.DenialHostSpacing, RetryAt: next}}
-			}
+		if delta > 0 {
 			if err := f.opt.wait(ctx, delta); err != nil {
 				return err
 			}

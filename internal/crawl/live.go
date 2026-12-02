@@ -384,6 +384,7 @@ func (r *liveRun) handleStop(ctx context.Context, s *liveSource, err error) (han
 		r.stop(s, reason, admission.RetryAt, err)
 		return true, "", nil
 	case errors.Is(err, errPolicyExpired):
+		// Fallback only: crawl-delay is at least the policy lifetime, so a refetch cannot help.
 		// The robots policy lapses before the host's pacing allows the next request.
 		r.stop(s, "robots-expired", time.Time{}, err)
 		return true, "", nil
