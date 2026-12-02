@@ -21,7 +21,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | done |
 | T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | merged (dd625e1) | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | done |
 | T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | merged (de5306f) | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | done; check `outdated` in the next full crawl |
-| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, daily refresh | plan done, implementing on `t15-actions-crawl` (workflow + 2 scripts + README); schedule gated on repo variable `CRAWL_SCHEDULE=on`; state in Actions cache | – | minh to OK cron every 6 h instead of daily | stacea, review, PR |
+| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, daily refresh | plan done, implementing on `t15-actions-crawl` (workflow + 2 scripts + README); schedule gated on repo variable `CRAWL_SCHEDULE=on`; state in Actions cache | – | – | stacea, review, PR (minh: cron every 6 h, state in cache only, no public state backup) |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -52,7 +52,7 @@ Overlaps (soft):
 ## Conductor handoff
 
 - State: every planned ticket (T1–T12) is merged into `master`; last merge `5a1afc3` (T12). All worker branches and worktrees are cleaned up.
-- Pending: T15 in progress; T14 (merged) session idle.
+- Pending: T15 in progress.
 - Next for minh: run the full crawl per the README live-crawl section (e.g. `-max-requests 20000 -max-duration 24h`, ~14–18 h at 5 s spacing), rebuild the index (SchemaVersion 3), then check truongca's page count and re-time a common-word search.
 - Possible follow-ups (not planned): IPv4-only bind for `0.0.0.0` (T9 note). (Parser-version refetch is now T14.)
 - Rules: `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; workers merge only on minh's in-pane OK; worker handoffs are committed by the conductor with the board.
