@@ -125,6 +125,27 @@ func TestLineBreaksAndExtensions(t *testing.T) {
 	checkTargets(t, p, []string{""}, true)
 }
 
+func TestUnterminatedFinalLineIsParsed(t *testing.T) {
+	p := parse(t, []byte("User-agent: *\nAllow: /\nDisallow: /secret"), "MSearch")
+	checkTargets(t, p, []string{"/secret"}, false)
+	checkTargets(t, p, []string{"/", "/public"}, true)
+
+	p = parse(t, []byte("User-agent: *\r\nDisallow: /a\r\nCrawl-delay: 7"), "MSearch")
+	checkTargets(t, p, []string{"/a"}, false)
+	checkTargets(t, p, []string{"/b"}, true)
+	if got := p.CrawlDelay(); got != 7*time.Second {
+		t.Errorf("delay = %v, want 7s", got)
+	}
+
+	p = parse(t, []byte("User-agent: *\nDisallow: /x\nSitemap: https://example.invalid/s.xml"), "MSearch")
+	if got, want := p.Sitemaps(), []string{"https://example.invalid/s.xml"}; !slices.Equal(got, want) {
+		t.Errorf("sitemaps = %v, want %v", got, want)
+	}
+
+	p = parse(t, []byte("User-agent: *\nDisallow: /x\r"), "MSearch")
+	checkTargets(t, p, []string{"/x"}, false)
+}
+
 func TestCrawlDelay(t *testing.T) {
 	for value, want := range map[string]time.Duration{
 		"0": 0, "0.000000000000000001": 1, "0.000000001000000000": 1,
@@ -180,7 +201,6 @@ func TestMalformedOrIncompletePolicy(t *testing.T) {
 		{"too large", "#" + strings.Repeat("x", robots.MaxBodyBytes-1) + "\n", "MSearch"},
 		{"bad UTF-8", "#\xff\n", "MSearch"},
 		{"binary", "#\x00\n", "MSearch"},
-		{"mid-line truncation", "User-agent: *\nAllow: /\nDisallow: /secret", "MSearch"},
 		{"HTML error fallback", "<!doctype html>\n<html>Something went wrong</html>\n", "MSearch"},
 		{"missing colon", "User-agent: *\nDisallow /admin\n", "MSearch"},
 		{"group ambiguity", "User-agent: *\nDisallow: /\nUser-agent:\nAllow: /\n", "MSearch"},
