@@ -188,6 +188,7 @@ func TestLoadWebSourceOptionalFields(t *testing.T) {
 		{"no content", editWeb(t, ","+wContent, ""), nil},
 		{"no exclude", editWeb(t, ","+wExclude, ""), nil},
 		{"no content or exclude", editWeb(t, ","+wContent, "", ","+wExclude, ""), nil},
+		{"www origin with matching seed", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://www.dieuca.net"`, wSeeds, `"seeds":["https://www.dieuca.net/"]`), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -371,6 +372,44 @@ func TestValidateProgrammaticWebSource(t *testing.T) {
 			mutate(&src)
 			if err := src.Validate(); err == nil {
 				t.Fatalf("Validate(%s) = nil; want error", name)
+			}
+		})
+	}
+}
+
+func TestLoadOrigins(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		valid  bool
+	}{
+		{"https://synthetic.invalid", true},
+		{"https://nested.my-source.invalid", true},
+		{"https://example.com", false},
+		{"https://synthetic.invalid.example.com", false},
+		{"https://invalid", false},
+		{"https://.invalid", false},
+		{"https://example..invalid", false},
+		{"https://synthetic.invalid.", false},
+		{"https://-synthetic.invalid", false},
+		{"https://" + strings.Repeat("a", 64) + ".invalid", false},
+		{"https://Synthetic.invalid", false},
+		{"https://127.0.0.1", false},
+		{"http://synthetic.invalid", false},
+		{"https://u@synthetic.invalid", false},
+		{"https://synthetic.invalid:443", false},
+		{"https://synthetic.invalid/", false},
+		{"https://synthetic.invalid?", false},
+		{"https://synthetic.invalid#", false},
+		{"https://synthetic%2einvalid", false},
+	} {
+		t.Run(tc.origin, func(t *testing.T) {
+			for _, mode := range []config.LyricMode{config.LyricModeSynthetic, config.LyricModeMetadataOnly} {
+				src := strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"`+string(mode)+`"`, 1)
+				input := withSources(strings.Replace(src, "https://synthetic.invalid", tc.origin, 1))
+				_, err := config.Load(strings.NewReader(input))
+				if (err == nil) != tc.valid {
+					t.Errorf("Load(%q) error = %v; want valid=%t", input, err, tc.valid)
+				}
 			}
 		})
 	}
