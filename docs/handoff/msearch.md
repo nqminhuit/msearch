@@ -14,9 +14,9 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
 | T8 | SearXNG-compatible `/search` returning JSON | merged (aa14dcc) | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | done |
 | T5a | `hymncrawl` live crawl loop, resume, caps | merged (5b4ce34) | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | done |
-| T5b | Skip unchanged pages (feed `updated` time, conditional GET) | ready for review, 2 rounds passed, CI green on a2bcba0 | [#10](https://github.com/nqminhuit/msearch/pull/10) | – | minh confirms merge in T5b pane |
+| T5b | Skip unchanged pages (feed `updated` time, conditional GET) | merged (37703d3) | [#10](https://github.com/nqminhuit/msearch/pull/10) | – | done (cleanup pending) |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
-| T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b | – | T5b merged (T8 merged); minh approves live fetches | – |
+| T7 | Real `sources.json`, README, trial of about 50 requests | starting | – | minh approves live fetches in T7 pane | plan, then ask minh before any live request |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 

@@ -10,7 +10,7 @@ Conductor: `msearch-conductor`, set `msearch`. Spec and notes: `docs/handoff/mse
 
 ## State
 
-PR [#10](https://github.com/nqminhuit/msearch/pull/10), branch `t5b-skip-unchanged` (worktree `~/worktrees/msearch/msearch-t5b`). Production cebbd60 (stacea); tests e2355df, a2bcba0 (chacea). Two review rounds passed: round 2 mutation checks found three untested guards (`lastOK`, extraction `current` before skip, 180-day cap); a2bcba0 pins each (verified red under mutation). CI green on a2bcba0; marked ready. Merge (squash) waits for minh in this pane.
+PR [#10](https://github.com/nqminhuit/msearch/pull/10), branch `t5b-skip-unchanged` (worktree `~/worktrees/msearch/msearch-t5b`). Production cebbd60 (stacea); tests e2355df, a2bcba0 (chacea). Two review rounds passed: round 2 mutation checks found three untested guards (`lastOK`, extraction `current` before skip, 180-day cap); a2bcba0 pins each (verified red under mutation). CI green on a2bcba0. Merged (squash) as 37703d3 with minh's confirmation.
 
 ## API (for T7)
 
