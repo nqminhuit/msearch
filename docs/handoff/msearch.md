@@ -18,7 +18,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
 | T7 | Real `sources.json`, README, trial of about 50 requests | merged (ea5d3a5); robots no-final-newline fix, `sitemap_urls`, `config/sources.json` (truongca 7 categories, dieuca www + sitemap.xml), README live-crawl section; ~80 live requests | [#12](https://github.com/nqminhuit/msearch/pull/12) | – | done; minh runs the full crawl after T12 merges |
 | T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | merged (24ce826) | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | done |
-| T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | ready, rebased on ea5d3a5, CI green on 7695d90; truongca has `"title": ["h1 strong"]`: optional `title` list of descendant paths (e.g. `h1 strong`), then `h1`, then `<title>`; truongca title is in `h1.downloadtitle > strong` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | minh confirms merge in T12 pane; then minh runs the full crawl |
+| T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | cleanup denied by T12 session permission check | minh confirms cleanup in T12 pane |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -45,6 +45,14 @@ Overlaps (soft):
 - T5a: Blogger `atom.xml?max-results=500` feeds carry full post content and may exceed the 5 MiB XML cap in the fetcher and T3 parser; T5a must handle that (e.g. smaller `max-results` or a raised cap for feeds).
 - T9 and T8 both touch `cmd/hymnserve`. T8 adds routes in `internal/web`; T9 changes only the `-listen` check and adds the Containerfile.
 - Migrations: `0004` is T10 (merged). T5a takes `0005` if it needs one; T5b takes the next free number.
+
+## Conductor handoff
+
+- State: every planned ticket (T1–T12) is merged into `master`; last merge `5a1afc3` (T12). Set `msearch` holds only the conductor and T12 (cleanup pending).
+- Pending: minh confirms T12's cleanup (worktree `~/worktrees/msearch/msearch-T12`, branch `feature/T12-title-selector`) in its pane, then remove T12 from the set.
+- Next for minh: run the full crawl per the README live-crawl section (e.g. `-max-requests 20000 -max-duration 24h`, ~14–18 h at 5 s spacing), rebuild the index (SchemaVersion 3), then check truongca's page count and re-time a common-word search.
+- Possible follow-ups (not planned): IPv4-only bind for `0.0.0.0` (T9 note).
+- Rules: `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; workers merge only on minh's in-pane OK; worker handoffs are committed by the conductor with the board.
 
 ## Task
 
