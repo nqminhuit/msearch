@@ -209,12 +209,7 @@ func prepareDocument(h state.ActiveHymn, origin string) (document, error) {
 		return document{}, err
 	}
 	authors := h.Composer + " " + h.Lyricist
-	lyrics = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return ' '
-		}
-		return r
-	}, lyrics)
+	lyrics = cleanLyrics(lyrics)
 	doc := document{
 		ID: h.ID, URLID: h.URLID, SourceID: h.SourceID, URL: h.URL, Title: h.Title,
 		AlternateTitles: h.AlternateTitles, Composer: h.Composer, Lyricist: h.Lyricist,
@@ -231,6 +226,24 @@ func prepareDocument(h state.ActiveHymn, origin string) (document, error) {
 		return document{}, errors.New("title has no searchable text")
 	}
 	return doc, nil
+}
+
+// cleanLyrics replaces control characters with spaces and drops combining marks
+// not attached to a letter, number or mark, which FTS5 would tokenize alone.
+func cleanLyrics(text string) string {
+	var b strings.Builder
+	attach := false
+	for _, r := range text {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			r = ' '
+		}
+		if unicode.IsMark(r) && !attach {
+			continue
+		}
+		b.WriteRune(r)
+		attach = unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r)
+	}
+	return b.String()
 }
 
 func writeDatabase(ctx context.Context, path string, docs []document, meta Metadata) (err error) {
