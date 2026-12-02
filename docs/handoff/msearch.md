@@ -17,7 +17,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | merged (37703d3) | [#10](https://github.com/nqminhuit/msearch/pull/10) | – | done |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
 | T7 | Real `sources.json`, README, trial of about 50 requests | draft PR; robots fix done; adding `sitemap_urls` config (minh approved) because Blogger caps atom.xml at ~150 entries (feeds cover 2,061 of 7,926 posts; `/sitemap.xml` covers all); 65 live requests used | [#12](https://github.com/nqminhuit/msearch/pull/12) | – | chacea tests, real config + README, review; rebase on T11 (live.go) |
-| T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | ready for review, 2 rounds clean, CI green | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | minh confirms merge in T11 pane, then cleanup |
+| T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | merged (24ce826) | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | done |
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | proposed by T7 | – | minh to approve | – |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
