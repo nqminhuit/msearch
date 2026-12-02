@@ -8,7 +8,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 |---|---|---|---|---|---|
 | T1 | Robots TTL counts from our own receipt; delete diagnostic tests | review approved locally, head de7f1e7 on `fix/robots-ttl-from-receipt` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR; then CI green → `gh pr ready` |
 | T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | code pushed on `feature/T6-fts5-snippets`, chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
-| T2 | Source config v2; owns the selector grammar (`config.Selector`) | code pushed on `feature/T2-source-config-v2` (b6126a4), chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
+| T2 | Source config v2; owns the selector grammar (`config.Selector`) | review approved locally (2 rounds), CI green, head 8d9eec2 on `feature/T2-source-config-v2` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the PR (may open it as ready directly) |
 | T3 | Discovery parsers with no network access | review approved locally (2 rounds), CI green, head ccfdca3 on `t3-discovery-parsers` | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR; then `gh pr ready` |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | waiting on T2 | – | T2 merged | start when T2 merges |
 | T4 | Generic extractor | waiting on T2 | – | T2 merged | start when T2 merges |
