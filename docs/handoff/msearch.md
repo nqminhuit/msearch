@@ -7,12 +7,12 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
 | T1 | Robots TTL counts from our own receipt; delete diagnostic tests | ready for review, CI green, head de7f1e7 | [#4](https://github.com/nqminhuit/msearch/pull/4) | – | minh reviews and merges |
-| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | ready for review, CI green, head 400fc68 | [#1](https://github.com/nqminhuit/msearch/pull/1) | – | minh reviews and merges |
-| T2 | Source config v2; owns the selector grammar (`config.Selector`) | ready for review, CI green, head 8d9eec2 | [#3](https://github.com/nqminhuit/msearch/pull/3) | – | minh reviews and merges (unblocks T10, T4) |
+| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | merged (10fa7f6) | [#1](https://github.com/nqminhuit/msearch/pull/1) | – | done |
+| T2 | Source config v2; owns the selector grammar (`config.Selector`) | merged (67f86b6) | [#3](https://github.com/nqminhuit/msearch/pull/3) | – | done |
 | T3 | Discovery parsers with no network access | ready for review, CI green, head ccfdca3 | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | minh reviews and merges |
-| T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | waiting on T2 | – | T2 merged | start when T2 merges |
-| T4 | Generic extractor | waiting on T2 | – | T2 merged | start when T2 merges |
-| T8 | SearXNG-compatible `/search` returning JSON | waiting on T6, T10 | – | T6 and T10 merged | start when both merge |
+| T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | starting | – | – | plan |
+| T4 | Generic extractor | starting | – | – | plan |
+| T8 | SearXNG-compatible `/search` returning JSON | waiting on T10 | – | T10 merged (T6 merged) | start when both merge |
 | T5a | `hymncrawl` live crawl loop, resume, caps | waiting on T1–T4, T10 | – | T1, T2, T3, T4, T10 merged | start when all merge |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on T8 PR | – | T8 has a PR; SearXNG podman network and alias from minh | ask minh for the network and alias |
@@ -30,6 +30,7 @@ Overlaps (soft):
 - T2 API (for T4, T5a): `config.Selector{Kind, Name}`, `config.ParseSelector`, `Selector.Matches(*html.Node)`, `Source.Content`/`.Exclude []Selector`, `Source.Follow`/`.Pages *regexp.Regexp`, `Source.Seeds`, `Source.Sitemaps == config.SitemapsRobots`, `Source.UserAgent`.
 - T5a: a robots response that still gets TTL 0 (`no-cache`, `max-age=0`, `Expires` ≤ `Date`) authorizes only one page per run (2nd fetch → "URL already attempted in this run"). Only truongca's `Age` header is known; other headers need a live check (minh's call).
 - T3 notes for T5a: links are kept only when scheme+host equal the document URL (a feed with `http://`/`www.` variants gives empty `Pages` and high `Skipped`: origin mismatch, not an empty feed); XML results are not filtered by `LinkRules`, so apply `Classify` to sitemap/feed entries; the fetcher's `parseTarget` rejects some URLs `discoverLink` accepts (encoded delimiters, raw query chars) but never rewrites them.
+- T2 caveat for T5a: `ParseHymn`, `LoadFixtures` and `hymncrawl` fixture mode reject non-synthetic sources; the live loop must bypass them (use T4's extractor) or relax them.
 - T5a: Blogger `atom.xml?max-results=500` feeds carry full post content and may exceed the 5 MiB XML cap in the fetcher and T3 parser; T5a must handle that (e.g. smaller `max-results` or a raised cap for feeds).
 - T9 and T8 both touch `cmd/hymnserve`. T8 adds routes in `internal/web`; T9 changes only the `-listen` check and adds the Containerfile.
 - Migrations: T10 takes `0004`; T5b takes `0005` if it needs one.
