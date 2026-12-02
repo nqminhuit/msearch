@@ -11,20 +11,16 @@
       "stop": "Bring the board up to date and write the Conductor handoff section, then stop."
     },
     {
-      "name": "T10",
-      "start": "Read docs/handoff/T10.md first (Conductor brief), then docs/handoff/msearch.md, then plan and implement T10 as specified there. Report STATUS lines to msearch-conductor."
-    },
-    {
-      "name": "T4",
-      "start": "Read docs/handoff/T4.md first (Conductor brief), then docs/handoff/msearch.md, then plan and implement T4 as specified there. Report STATUS lines to msearch-conductor."
-    },
-    {
       "name": "T8",
       "start": "Read docs/handoff/T8.md first (Conductor brief), then docs/handoff/msearch.md, then plan and implement T8 as specified there. Report STATUS lines to msearch-conductor."
     },
     {
       "name": "T5a",
       "start": "Read docs/handoff/T5a.md first (Conductor brief), then docs/handoff/msearch.md, then plan and implement T5a as specified there. Report STATUS lines to msearch-conductor."
+    },
+    {
+      "name": "T9",
+      "start": "Read docs/handoff/T9.md first (Conductor brief), then docs/handoff/msearch.md, then plan and implement T9 as specified there. Report STATUS lines to msearch-conductor."
     }
   ]
 }

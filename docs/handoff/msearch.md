@@ -13,7 +13,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | merged (9fe56d7) | [#6](https://github.com/nqminhuit/msearch/pull/6) | – | done |
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
 | T8 | SearXNG-compatible `/search` returning JSON | ready for review, 2 rounds passed, CI green on 12997fb | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | minh confirms merge in T8 pane |
-| T5a | `hymncrawl` live crawl loop, resume, caps | draft PR, stacea fixing robots-expiry pacing bug | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | spacing → 5 s (minh), then chacea, review |
+| T5a | `hymncrawl` live crawl loop, resume, caps | draft PR, code done (5 s spacing in 50dbc48), chacea writing tests | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | review, ready, merge |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | starting | – | – | plan |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
