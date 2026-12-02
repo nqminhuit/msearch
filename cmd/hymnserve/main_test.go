@@ -47,6 +47,27 @@ func TestListenRejectsNonLiteral(t *testing.T) {
 	}
 }
 
+func TestRunListenWiring(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	// A cancelled context makes run return after the address check and warning, before the index or a listener.
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	if err := run(ctx, nil, io.Discard, logger); err != nil {
+		t.Fatalf("default listen: %v", err)
+	}
+	if strings.Contains(buf.String(), "non-loopback") {
+		t.Errorf("default listen warned: %q", buf.String())
+	}
+	buf.Reset()
+	if err := run(ctx, []string{"-listen", "0.0.0.0:8080"}, io.Discard, logger); err != nil {
+		t.Fatalf("explicit non-loopback listen: %v", err)
+	}
+	if !strings.Contains(buf.String(), "non-loopback") {
+		t.Errorf("explicit non-loopback listen did not warn: %q", buf.String())
+	}
+}
+
 func TestDefaultListenIsLoopback(t *testing.T) {
 	addr, err := listenAddress(defaultListen)
 	if err != nil {
