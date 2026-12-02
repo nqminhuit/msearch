@@ -28,7 +28,7 @@ User approved a metadata-only target. Keep all source traffic in loopback tests;
 
 ## Milestone B continuation — Trường Ca
 
-The project owner selected Trường Ca (`https://truongca.com/`) and approved the revised plan. The earlier one-request robots check is complete. The project owner separately approved one conditional diagnostic trial, which was attempted and stopped at the robots freshness check. The project owner then approved one retry under the same rules, which stopped at the same check. Both approvals are spent; no further requests are authorized. The contact was supplied privately and is not recorded here. Metadata reuse and fixture retention still need documented clearance. The public CLI remains fixture-only.
+The project owner selected Trường Ca (`https://truongca.com/`) and approved the revised plan. The earlier one-request robots check is complete. The project owner separately approved one conditional diagnostic trial, which was attempted and stopped at the robots freshness check. The project owner then approved one retry under the same rules, which stopped at the same check. Both crawler-trial approvals are spent. The owner separately approved a one-off HTML response check of the first candidate URL, outside the crawler. That check is complete and no additional requests are authorized. The crawler contact was supplied privately and is not recorded here. Metadata reuse and fixture retention still need documented clearance. The public CLI remains fixture-only.
 
 | Task | State | Worker | Files | Depends on | Next step / done check |
 |---|---|---|---|---|---|
@@ -39,8 +39,9 @@ The project owner selected Trường Ca (`https://truongca.com/`) and approved t
 | B8b One diagnostic trial | done | conductor (operator) | `docs/handoff/msearch.md` (sanitized results only) | B8a accepted and exact scope reviewed | One GET to `robots.txt`: HTTP 200, 187 ms total. Stopped at `policy-freshness`; zero hymn-page requests, no redirects or retries, no retained bodies or extracted metadata. |
 | B8c Separately approved retry | done | conductor (operator) | `docs/handoff/msearch.md` (sanitized results only) | New user approval, unchanged runbook and exact scope | One GET to `robots.txt`: HTTP 200, 256 ms total. Stopped at `policy-freshness`; zero hymn-page requests, no redirects or resends, no retained bodies or extracted metadata. |
 | B8d Offline freshness diagnostics | done | B8d-freshness (retired) | `internal/crawl/diagnostic*.go` | B8c and user approval for the offline follow-up | `02c8074`; fixed reason codes verified offline, no acceptance changes and no outbound requests. |
+| B9 Single public hymn-page check | done | conductor (operator); B9-page retired without making requests | `docs/handoff/msearch.md` (status only) | User approval of exact one-off scope | First candidate only: one direct GET, HTTP 200, server reported HTML, 226 ms. No robots request, redirects, retries, saved body, or index writes. |
 
-### B6b candidate hymn URLs (supplied by the user; not fetched)
+### B6b candidate hymn URLs (only the first was checked, in B9)
 
 - `https://truongca.com/nhac/19542-tu-chon-luyen-hinh`
 - `https://truongca.com/nhac/37639-kia-ai`
@@ -68,6 +69,8 @@ B8b made one robots attempt and returned `decision=policy-freshness attempts=1 s
 ### B8d handoff — offline diagnostics complete
 
 Commit `02c8074` adds a fixed `freshness=` code for the first rejecting check, preserving acceptance, expiry, scope, pacing, caps, and stop rules. Example from a synthetic test: `freshness=date-invalid`. No raw headers, bodies, contact, or parse errors are emitted. Tests cover each code, output sanitization, and unchanged acceptance. Full offline checks and the tagged compile/vet passed; the live entry was not invoked. A robots-only diagnostic is a possible next request if separately approved; do not send hymn requests as part of that check.
+
+B9 was a separate one-off manual GET of the first candidate, not a crawler run or adapter test. The response was HTTP 200 and labeled HTML; the body was discarded without inspection. The contact email was not sent. None of the other three candidates was requested. The crawler freshness gate and the fixture/metadata-use clearance requirements remain unchanged.
 
 ### B8a runner handoff (offline or separately approved use only)
 
