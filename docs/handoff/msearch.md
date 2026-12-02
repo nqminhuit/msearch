@@ -19,7 +19,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T7 | Real `sources.json`, README, trial of about 50 requests | merged (ea5d3a5); robots no-final-newline fix, `sitemap_urls`, `config/sources.json` (truongca 7 categories, dieuca www + sitemap.xml), README live-crawl section; ~80 live requests | [#12](https://github.com/nqminhuit/msearch/pull/12) | – | done; minh runs the full crawl after T12 merges |
 | T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | merged (24ce826) | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | done |
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | done |
-| T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | starting | – | – | plan |
+| T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | implementing on `t13-readme-v1` | – | – | review, PR, minh confirms merge |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -52,7 +52,7 @@ Overlaps (soft):
 - State: every planned ticket (T1–T12) is merged into `master`; last merge `5a1afc3` (T12). All worker branches and worktrees are cleaned up.
 - Pending: T13 (README update) in progress.
 - Next for minh: run the full crawl per the README live-crawl section (e.g. `-max-requests 20000 -max-duration 24h`, ~14–18 h at 5 s spacing), rebuild the index (SchemaVersion 3), then check truongca's page count and re-time a common-word search.
-- Possible follow-ups (not planned): IPv4-only bind for `0.0.0.0` (T9 note).
+- Possible follow-ups (not planned): IPv4-only bind for `0.0.0.0` (T9 note); make pages due at once when a source's parser version changes (`content`/`exclude`/`title` edits today take effect only as each page comes due, up to 30 d; found by T13).
 - Rules: `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; workers merge only on minh's in-pane OK; worker handoffs are committed by the conductor with the board.
 
 ## Task
