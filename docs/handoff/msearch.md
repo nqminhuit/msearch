@@ -28,22 +28,24 @@ User approved a metadata-only target. Keep all source traffic in loopback tests;
 
 ## Milestone B continuation — Trường Ca
 
-The project owner selected Trường Ca (`https://truongca.com/`) and approved the revised plan. The one approved GET for its public `robots.txt` was used; no further outbound requests are approved. A diagnostic hymn-page trial that keeps no content does not depend on fixture clearance or the offline adapter, but requires scoped URLs, policy review, a monitored contact, and separate approval. Metadata reuse and fixture retention still need documented clearance. The public CLI remains fixture-only.
+The project owner selected Trường Ca (`https://truongca.com/`) and approved the revised plan. The earlier one-request robots check is complete. The project owner separately approved one conditional diagnostic trial, which was attempted and stopped at the robots freshness check. That approval is spent; no further outbound requests are authorized. The contact was supplied privately and is not recorded here. Metadata reuse and fixture retention still need documented clearance. The public CLI remains fixture-only.
 
 | Task | State | Worker | Files | Depends on | Next step / done check |
 |---|---|---|---|---|---|
 | B6a Public policy check | done | B6a-rules (retired) | `docs/sources.md` | User-supplied copy reviewed | `d3723ba` records the supplied rules separately from the uninspected HTTP 200 response. No additional requests; live rules remain unverified. |
-| B6b Diagnostic trial proposal | done | B6b-runbook (retired) | `docs/handoff/msearch.md` | Four candidate URLs and a project email supplied privately | Runbook reviewed offline. Building and testing the one-shot guard and executing the proposed trial are pending approval; no additional requests were made. |
+| B6b Diagnostic trial proposal | done | B6b-runbook (retired) | `docs/handoff/msearch.md` | Four candidate URLs and a project email supplied privately | Runbook reviewed offline and approved for one conditional execution; no additional requests were made. |
 | B7 Offline adapter | blocked | — | `internal/sources/`, `testdata/sources/`; fixture files only if repo storage is permitted | Approved local fixtures and documented metadata-use scope | Verify extraction, state/index exclusion of opening lines, lyrics and assets, and preservation of good records on parser failure. Run the full offline checks. |
+| B8a Offline diagnostic runner | done | B8a-guard (retired) | `internal/crawl/diagnostic*.go` | User-approved B6b runbook | `a626175`; synthetic and pinned TLS loopback checks passed for scope, attempt accounting, policy, pacing, privacy, cleanup, and stop behavior. No outbound requests. |
+| B8b One diagnostic trial | done | conductor (operator) | `docs/handoff/msearch.md` (sanitized results only) | B8a accepted and exact scope reviewed | One GET to `robots.txt`: HTTP 200, 187 ms total. Stopped at `policy-freshness`; zero hymn-page requests, no redirects or retries, no retained bodies or extracted metadata. |
 
-### B6b candidate URLs (supplied by the user; not fetched)
+### B6b candidate hymn URLs (supplied by the user; not fetched)
 
 - `https://truongca.com/nhac/19542-tu-chon-luyen-hinh`
 - `https://truongca.com/nhac/37639-kia-ai`
 - `https://truongca.com/nhac/10194-dep-thay`
 - `https://truongca.com/nhac/38977-tam-tinh-dang-tien`
 
-### B6b proposed diagnostic trial runbook — not approved to execute
+### B6b diagnostic trial runbook — one execution used; do not rerun
 
 1. **Approval and offline gate.** No requests until separate trial approval and operator review of the policy notes and exact scope. Before any live request, build and prove a separate, one-shot guard offline (runner not part of B6b); do not assume the general fetcher provides no content redirects, a five-attempt cap, or a memory-only robots cache. Use synthetic policies and a loopback server with no live dependencies to verify the exact sequence and cap (including failures), identity/rule matching, policy freshness, pacing, destination checks, fail-closed stops, and cleanup on success and abort. The project CLI stays fixture-only; no GitHub or deployment.
 2. **Identity and scope.** Use `MSearchDiagnostic (contact: mailto:<runtime-contact>)` for every request; match robots with the leading bare product token `MSearchDiagnostic`, not a named bot. Supply the privately provided monitored email only at runtime after approval. Trường Ca will see it in the User-Agent; never store it in the repo or test cases or expose it in output, logs, or on GitHub. Attempt one GET to `https://truongca.com/robots.txt`, then at most one GET to each of the four exact URLs above in listed order. Charge every attempt before dispatch, including a failure before a response; hard ceiling five. No redirects, automatic resends or retries, query changes, prefix-wide `/nhac/` allowance, discovery or queueing, assets, sitemaps, authentication, or requests to other hosts.
@@ -57,4 +59,38 @@ The approved synthetic-only Milestone A demo is complete. Phase 0 manual policy 
 
 The approved offline part of Milestone B is also complete. All tasks are committed and workers retired. On a fresh copy of `a3a8cdc`, `GOPROXY=off GOTOOLCHAIN=local make fmt-check vet test test-race build`, `go mod tidy -diff`, and uncached `TestLoopbackCrawlResumes` passed. A fresh metadata-only index served `duc me`; SQL checks found no stored/indexed opening lines, lyrics, or asset links. The crawl package is not linked into `hymncrawl`. See `README.md` for commands.
 
-Real-source Phase 0, the source-specific part of Milestone A, and the authorized live Milestone B trial remain unmet. Neither candidate was contacted during B1–B5. No real adapter, live CLI wiring, discovery, scheduling, automation, or deployment. The single approved Trường Ca robots GET and the later, unverified user-supplied copy are documented separately in `docs/sources.md` (`2c02269`, `d3723ba`). Full offline checks (format, vet, unit/race, build, module tidy, and uncached loopback smoke) passed on review. B6b's proposal is complete and awaits a user decision; B7 needs fixture and metadata-use clearance. The full offline checks passed on review of the proposal. No GitHub use or outbound requests. If the diagnostic trial is approved, implement and test its guard offline first, then verify fresh robots rules within the cap before any hymn-page GET.
+Real-source Phase 0 clearance, the source-specific part of Milestone A, and live hymn-page validation remain unmet. Neither candidate was contacted during B1–B5. No real adapter, live CLI wiring, discovery, scheduling, automation, or deployment. The earlier Trường Ca robots GET and the later user-supplied copy are documented separately in `docs/sources.md` (`2c02269`, `d3723ba`).
+
+The approved B8b invocation made one robots attempt and returned `decision=policy-freshness attempts=1 statuses=[200] elapsed=187ms`. HTTP success did not establish usable freshness. The specific check that rejected the response was not recorded. The runner stopped without attempting any hymn page or writing bodies, metadata, state, or index. The scratch directory was removed. Full offline checks passed after the trial. No GitHub use. Do not repeat the request without new approval. B7 still needs fixture and metadata-use clearance.
+
+### B8a runner handoff (offline or separately approved use only)
+
+Commit `a626175` adds the guard, response validation, and offline tests in `internal/crawl/diagnostic*.go`. The only public transport entry point is the Linux-only `msearch_diagnostic_manual` build-tagged standalone test binary; neither the project CLI nor ordinary tests can invoke it. The guard precharges the one robots request and up to four exact ordered hymn requests, requires a fresh policy that allows all four, and stops on the first unexpected condition. The runner keeps validation data in memory only and emits just the sanitized policy decision and attempt summary. B8a made no external requests.
+
+Offline checks passed with `GOPROXY=off GOTOOLCHAIN=local`:
+
+```sh
+make fmt-check vet test test-race build
+go mod tidy -diff
+go test -count=1 -tags sqlite_fts5 ./internal/crawl ./internal/robots
+go test -race -count=1 -tags sqlite_fts5 ./internal/crawl -run '^TestDiagnostic'
+go test -count=1 -tags sqlite_fts5 ./internal/crawl -run '^TestLoopbackCrawlResumes$'
+go vet -tags 'sqlite_fts5,msearch_diagnostic_manual' ./internal/crawl
+git diff --check
+```
+
+The tagged compile can be reproduced offline without launching the binary:
+
+```sh
+export GOPROXY=off GOTOOLCHAIN=local
+tmp=$(mktemp -d) && go test -c -tags 'sqlite_fts5,msearch_diagnostic_manual' \
+  -o "$tmp/msearch-diagnostic.test" ./internal/crawl
+```
+
+For reference, the manual launch syntax is below. **Do not launch without new explicit approval** and a review of the policy notes and exact scope:
+
+```sh
+(ulimit -c 0 && GODEBUG= GOTRACEBACK=none "$tmp/msearch-diagnostic.test" --msearch-diagnostic-live)
+```
+
+Enter the privately supplied monitored contact only at the hidden stdin prompt, never as a shell argument or in a file. After the fresh robots check, review the displayed product, eligible count, effective delay, usable expiry, and decision against the approved scope. Type the exact displayed `APPROVE <usable_expiry>` only if approving the hymn requests; any other line or Ctrl-C aborts. If the policy fails or expires, do not override it. Do not relaunch after success or abort. Remove the scratch directory (`rm -rf "$tmp"`) and record only the permitted sanitized outcome, status/count and timing. B7 remains blocked on documented metadata-use and fixture-retention clearance regardless of the trial result.
