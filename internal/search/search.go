@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/mattn/go-sqlite3"
@@ -48,20 +50,41 @@ type Asset struct {
 	Type  string `json:"type"`
 }
 
-// Result holds display strings and validated source links, but not lyrics.
+// SnippetTokens bounds the lyric excerpt shown per result.
+const SnippetTokens = 24
+
+// SnippetPart is a run of snippet text; Match marks query-term highlights.
+type SnippetPart struct {
+	Text  string `json:"text"`
+	Match bool   `json:"match"`
+}
+
+// Result holds display strings, a bounded lyric snippet and validated source
+// links, but not full lyrics.
 type Result struct {
-	ID              int64    `json:"id"`
-	URLID           int64    `json:"url_id"`
-	SourceID        string   `json:"source_id"`
-	URL             string   `json:"url"`
-	Title           string   `json:"title"`
-	AlternateTitles string   `json:"alternate_titles"`
-	Composer        string   `json:"composer"`
-	Lyricist        string   `json:"lyricist"`
-	OpeningLine     string   `json:"opening_line"`
-	Language        string   `json:"language"`
-	Categories      []string `json:"categories"`
-	Assets          []Asset  `json:"assets"`
+	ID              int64         `json:"id"`
+	URLID           int64         `json:"url_id"`
+	SourceID        string        `json:"source_id"`
+	URL             string        `json:"url"`
+	Domain          string        `json:"domain"`
+	Title           string        `json:"title"`
+	AlternateTitles string        `json:"alternate_titles"`
+	Composer        string        `json:"composer"`
+	Lyricist        string        `json:"lyricist"`
+	OpeningLine     string        `json:"opening_line"`
+	Language        string        `json:"language"`
+	Categories      []string      `json:"categories"`
+	Assets          []Asset       `json:"assets"`
+	Snippet         []SnippetPart `json:"snippet"`
+}
+
+// SnippetText returns the snippet as plain text without highlight markers.
+func (r Result) SnippetText() string {
+	var b strings.Builder
+	for _, p := range r.Snippet {
+		b.WriteString(p.Text)
+	}
+	return b.String()
 }
 
 type Page struct {
@@ -219,9 +242,15 @@ func matchExpression(tokens []string) string {
 	return expr.String()
 }
 
-const searchSQL = `
+const (
+	snippetStart = '\x01'
+	snippetEnd   = '\x02'
+)
+
+var searchSQL = `
 	SELECT d.id, d.url_id, d.source_id, d.url, d.title, d.alternate_titles,
-		d.composer, d.lyricist, d.opening_line, d.language, d.categories_json, d.assets_json
+		d.composer, d.lyricist, d.opening_line, d.language, d.categories_json, d.assets_json,
+		snippet(hymn_fts, 4, char(1), char(2), '…', ` + fmt.Sprint(SnippetTokens) + `)
 	FROM hymn_fts JOIN documents AS d ON d.id = hymn_fts.rowid
 	WHERE hymn_fts MATCH ?
 		AND (? = '' OR d.source_id = ?)
@@ -238,9 +267,9 @@ func (i *Index) find(ctx context.Context, match, source, category string, limit,
 	results := make([]Result, 0, limit)
 	for rows.Next() {
 		var r Result
-		var categories, assets string
+		var categories, assets, snippet string
 		if err := rows.Scan(&r.ID, &r.URLID, &r.SourceID, &r.URL, &r.Title, &r.AlternateTitles,
-			&r.Composer, &r.Lyricist, &r.OpeningLine, &r.Language, &categories, &assets); err != nil {
+			&r.Composer, &r.Lyricist, &r.OpeningLine, &r.Language, &categories, &assets, &snippet); err != nil {
 			return nil, fmt.Errorf("search: read result: %w", err)
 		}
 		if err := json.Unmarshal([]byte(categories), &r.Categories); err != nil {
@@ -257,10 +286,59 @@ func (i *Index) find(ctx context.Context, match, source, category string, limit,
 				return nil, errors.New("search: invalid result asset URL")
 			}
 		}
+		u, err := url.Parse(r.URL)
+		if err != nil {
+			return nil, errors.New("search: invalid result source")
+		}
+		r.Domain = u.Hostname()
+		r.Snippet = parseSnippet(snippet)
 		results = append(results, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("search: read results: %w", err)
 	}
 	return results, nil
+}
+
+// parseSnippet splits FTS5 snippet output on its match markers, collapses
+// whitespace and merges runs. Stray markers only toggle the match state.
+func parseSnippet(raw string) []SnippetPart {
+	var parts []SnippetPart
+	var cur strings.Builder
+	match, lastSpace := false, true
+	flush := func() {
+		if cur.Len() == 0 {
+			return
+		}
+		if n := len(parts); n > 0 && parts[n-1].Match == match {
+			parts[n-1].Text += cur.String()
+		} else {
+			parts = append(parts, SnippetPart{Text: cur.String(), Match: match})
+		}
+		cur.Reset()
+	}
+	for _, r := range raw {
+		switch {
+		case r == snippetStart || r == snippetEnd:
+			flush()
+			match = r == snippetStart
+		case unicode.IsSpace(r):
+			// lastSpace starts true, which also drops leading space.
+			if !lastSpace {
+				cur.WriteByte(' ')
+			}
+			lastSpace = true
+		default:
+			cur.WriteRune(r)
+			lastSpace = false
+		}
+	}
+	flush()
+	if n := len(parts); n > 0 {
+		parts[n-1].Text = strings.TrimSuffix(parts[n-1].Text, " ")
+		if parts[n-1].Text == "" {
+			parts = parts[:n-1]
+		}
+	}
+	return parts
 }

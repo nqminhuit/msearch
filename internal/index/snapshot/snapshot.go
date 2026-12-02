@@ -23,7 +23,7 @@ import (
 )
 
 // SchemaVersion identifies the tables, fields, and FTS settings of a snapshot.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Metadata describes a validated snapshot. ContentID identifies the searchable
 // data and format, not the bytes of the SQLite file or when it was built.

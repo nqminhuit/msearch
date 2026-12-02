@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"msearch/internal/config"
 	"msearch/internal/index/snapshot"
@@ -134,6 +135,7 @@ type document struct {
 	SourceID, URL                         string
 	Title, AlternateTitles                string
 	Composer, Lyricist, Opening, Language string
+	Authors, Lyrics                       string
 	Categories, Assets                    json.RawMessage
 	Search                                [5]string
 }
@@ -206,14 +208,17 @@ func prepareDocument(h state.ActiveHymn, origin string) (document, error) {
 	if err != nil {
 		return document{}, err
 	}
+	authors := h.Composer + " " + h.Lyricist
+	lyrics = cleanLyrics(lyrics)
 	doc := document{
 		ID: h.ID, URLID: h.URLID, SourceID: h.SourceID, URL: h.URL, Title: h.Title,
 		AlternateTitles: h.AlternateTitles, Composer: h.Composer, Lyricist: h.Lyricist,
 		Opening: opening, Language: h.Language, Categories: categories, Assets: assetJSON,
-		// Lyrics are indexed but not exposed for display, so a snapshot only
-		// needs the normalized lyric text.
+		// Only a bounded lyric snippet is shown. Authors and Lyrics must be the
+		// exact strings normalized below so snippet highlights align by token.
+		Authors: authors, Lyrics: lyrics,
 		Search: [5]string{
-			normalize.Text(h.Title), normalize.Text(h.AlternateTitles), normalize.Text(h.Composer + " " + h.Lyricist),
+			normalize.Text(h.Title), normalize.Text(h.AlternateTitles), normalize.Text(authors),
 			normalize.Text(opening), normalize.Text(lyrics),
 		},
 	}
@@ -221,6 +226,24 @@ func prepareDocument(h state.ActiveHymn, origin string) (document, error) {
 		return document{}, errors.New("title has no searchable text")
 	}
 	return doc, nil
+}
+
+// cleanLyrics replaces control characters with spaces and drops combining marks
+// not attached to a letter, number or mark, which FTS5 would tokenize alone.
+func cleanLyrics(text string) string {
+	var b strings.Builder
+	attach := false
+	for _, r := range text {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			r = ' '
+		}
+		if unicode.IsMark(r) && !attach {
+			continue
+		}
+		b.WriteRune(r)
+		attach = unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r)
+	}
+	return b.String()
 }
 
 func writeDatabase(ctx context.Context, path string, docs []document, meta Metadata) (err error) {
@@ -258,6 +281,8 @@ CREATE TABLE documents (
 	composer TEXT NOT NULL,
 	lyricist TEXT NOT NULL,
 	opening_line TEXT NOT NULL,
+	authors TEXT NOT NULL,
+	lyrics TEXT NOT NULL,
 	language TEXT NOT NULL,
 	categories_json TEXT NOT NULL CHECK (json_valid(categories_json)),
 	assets_json TEXT NOT NULL CHECK (json_valid(assets_json)),
@@ -267,9 +292,12 @@ CREATE TABLE documents (
 	opening_search TEXT NOT NULL,
 	lyrics_search TEXT NOT NULL
 );
+-- External content: the index holds normalized text inserted explicitly, while
+-- snippet() reads display text from documents and highlights by token position.
 CREATE VIRTUAL TABLE hymn_fts USING fts5 (
 	title, alternate_titles, authors, opening_line, lyrics,
-	tokenize = 'unicode61 remove_diacritics 2'
+	content = 'documents', content_rowid = 'id',
+	tokenize = 'unicode61 remove_diacritics 2 categories ''L* N* M*'''
 );`
 
 func insert(ctx context.Context, db *sql.DB, docs []document, meta Metadata) error {
@@ -285,9 +313,9 @@ func insert(ctx context.Context, db *sql.DB, docs []document, meta Metadata) err
 		return err
 	}
 	documentStmt, err := tx.PrepareContext(ctx, `INSERT INTO documents (
-		id, url_id, source_id, url, title, alternate_titles, composer, lyricist, opening_line, language,
+		id, url_id, source_id, url, title, alternate_titles, composer, lyricist, opening_line, authors, lyrics, language,
 		categories_json, assets_json, title_search, alternate_search, authors_search, opening_search, lyrics_search
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return err
 	}
@@ -301,7 +329,7 @@ func insert(ctx context.Context, db *sql.DB, docs []document, meta Metadata) err
 	for _, d := range docs {
 		s := d.Search
 		if _, err := documentStmt.ExecContext(ctx, d.ID, d.URLID, d.SourceID, d.URL,
-			d.Title, d.AlternateTitles, d.Composer, d.Lyricist, d.Opening, d.Language,
+			d.Title, d.AlternateTitles, d.Composer, d.Lyricist, d.Opening, d.Authors, d.Lyrics, d.Language,
 			string(d.Categories), string(d.Assets), s[0], s[1], s[2], s[3], s[4]); err != nil {
 			return fmt.Errorf("insert document %d: %w", d.ID, err)
 		}
@@ -339,11 +367,8 @@ func verify(ctx context.Context, db *sql.DB, expected int) error {
 	}
 	var documents, fts, matched int
 	if err := db.QueryRowContext(ctx, `SELECT
-		(SELECT count(*) FROM documents), (SELECT count(*) FROM hymn_fts),
-		(SELECT count(*) FROM documents AS d JOIN hymn_fts AS f ON d.id = f.rowid
-			WHERE d.title_search = f.title AND d.alternate_search = f.alternate_titles
-			AND d.authors_search = f.authors AND d.opening_search = f.opening_line
-			AND d.lyrics_search = f.lyrics)`).Scan(&documents, &fts, &matched); err != nil {
+		(SELECT count(*) FROM documents), (SELECT count(*) FROM hymn_fts_docsize),
+		(SELECT count(*) FROM hymn_fts_docsize AS s JOIN documents AS d ON d.id = s.id)`).Scan(&documents, &fts, &matched); err != nil {
 		return fmt.Errorf("check document/FTS agreement: %w", err)
 	}
 	if expected <= 0 || documents != expected || fts != expected || matched != expected {

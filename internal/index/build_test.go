@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -368,7 +369,7 @@ func TestSearchRejectsMissingOrUnusableSnapshots(t *testing.T) {
 		{"bad-origin", `UPDATE metadata SET value = 'https://not-the-offline-corpus.test' WHERE key = 'source_origin'`},
 		{"no-documents", `DELETE FROM documents`},
 		{"fts-missing", `DROP TABLE hymn_fts`},
-		{"fts-empty", `DELETE FROM hymn_fts`},
+		{"fts-empty", `INSERT INTO hymn_fts (hymn_fts) VALUES ('delete-all')`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(dir, tt.name+".sqlite")
@@ -381,6 +382,100 @@ func TestSearchRejectsMissingOrUnusableSnapshots(t *testing.T) {
 				t.Fatal("opened an incompatible or unusable snapshot")
 			}
 		})
+	}
+}
+
+func resultByURL(t *testing.T, reader *search.Index, query, target string) search.Result {
+	t.Helper()
+	p := searchPage(t, reader, search.Query{Text: query})
+	i := slices.IndexFunc(p.Results, func(r search.Result) bool { return r.URL == target })
+	if i < 0 {
+		t.Fatalf("query %q: no result for %s in %+v", query, target, p.Results)
+	}
+	return p.Results[i]
+}
+
+func matchedTexts(parts []search.SnippetPart) []string {
+	var out []string
+	for _, p := range parts {
+		if p.Match {
+			out = append(out, p.Text)
+		}
+	}
+	return out
+}
+
+func TestSnippetHighlightsAccentedLyrics(t *testing.T) {
+	src, _ := fixtureState(t)
+	out := filepath.Join(t.TempDir(), "index.sqlite")
+	build(t, src, out)
+	reader := openSearch(t, out)
+	meta := reader.Metadata()
+	origin, err := url.Parse(meta.SourceOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := meta.SourceOrigin + "/hymns/manh-trang"
+
+	// Unaccented query matches accented lyrics; the snippet shows the accented display text.
+	r := resultByURL(t, reader, "vuon", target)
+	if got := matchedTexts(r.Snippet); !slices.Equal(got, []string{"vườn"}) || !strings.Contains(r.SnippetText(), "khu vườn bớt") {
+		t.Fatalf("vuon snippet: matches %q, text %q", got, r.SnippetText())
+	}
+	if r.Domain != origin.Hostname() {
+		t.Errorf("domain = %q, want %q", r.Domain, origin.Hostname())
+	}
+
+	// Title-only match: the snippet comes from the lyrics start without highlights.
+	r = resultByURL(t, reader, "danh", target)
+	if got := matchedTexts(r.Snippet); len(got) != 0 {
+		t.Errorf("title-only match highlighted lyrics: %q", got)
+	}
+	if !strings.HasPrefix(r.SnippetText(), "Khổ 1") || !strings.HasSuffix(r.SnippetText(), "…") {
+		t.Errorf("title-only snippet = %q, want lyrics start with ellipsis", r.SnippetText())
+	}
+	for _, q := range []string{"vuon", "danh"} {
+		if n := len(strings.Fields(resultByURL(t, reader, q, target).SnippetText())); n > search.SnippetTokens+2 {
+			t.Errorf("query %q: snippet has %d words, want at most %d", q, n, search.SnippetTokens+2)
+		}
+	}
+}
+
+func TestSnippetAlignmentWithUnusualText(t *testing.T) {
+	src, _ := fixtureState(t)
+	cfg, err := sources.LoadConfig(filepath.Join("..", "..", "config", "sources.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := cfg.Sources[0].Origin + "/hymns/unusual-text"
+	store, err := state.Open(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hymn := state.Hymn{
+		SourceID: config.SyntheticSourceID, URL: target, Title: "Bản Thử Lạ", ParserVersion: "test-v1",
+		Lyrics: "Khổ 2: 10-12 Me\u0323 tra\u0306ng hong ab\uE000cd x \u0301 y \x01 \u0110u\u031bc\u0301 zebra",
+	}
+	if err := errors.Join(store.UpsertHymn(t.Context(), hymn), store.Close()); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "index.sqlite")
+	build(t, src, out)
+	reader := openSearch(t, out)
+
+	for _, tt := range []struct {
+		query string
+		want  []string
+	}{{"zebra", []string{"zebra"}}, {"cd", []string{"cd"}}, {"duc", []string{"\u0110u\u031bc\u0301"}}} {
+		r := resultByURL(t, reader, tt.query, target)
+		if got := matchedTexts(r.Snippet); !slices.Equal(got, tt.want) {
+			t.Errorf("query %q: matched parts %q, want %q; parts %+v", tt.query, got, tt.want, r.Snippet)
+		}
+		for _, p := range r.Snippet {
+			if strings.ContainsAny(p.Text, "\x01\x02") {
+				t.Errorf("query %q: snippet part leaked a marker: %q", tt.query, p.Text)
+			}
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 # msearch — offline Vietnamese hymn search
 
-This demo imports 14 invented Vietnamese hymn fixtures, builds a read-only SQLite FTS5 search snapshot, and serves a small local HTML interface. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. Search displays the original Vietnamese title, credits, and opening line, not the full lyrics. Synthetic page and asset addresses are shown only as text.
+This demo imports 14 invented Vietnamese hymn fixtures, builds a read-only SQLite FTS5 search snapshot, and serves a small local HTML interface. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. Search displays the original Vietnamese title, credits, opening line and a short highlighted lyric snippet, never the full lyrics. Each result links to its synthetic source page; asset addresses are shown only as text.
 
 The public CLI is fixture-only: the importer reads local invented HTML, the index builder accepts only that synthetic corpus, and the web server reads only a built snapshot. There is no live crawl mode, scheduled crawl, external browser resource, or JSON API.
 
