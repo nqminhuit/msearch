@@ -1,8 +1,8 @@
-# msearch — offline Vietnamese hymn search
+# msearch — personal Vietnamese hymn search
 
-This demo imports 14 invented Vietnamese hymn fixtures, builds a read-only SQLite FTS5 search snapshot, and serves a small local HTML interface. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. Search displays the original Vietnamese title, credits, opening line and a short highlighted lyric snippet, never the full lyrics. Each result links to its synthetic source page; asset addresses are shown only as text.
+msearch is a personal, local live search engine for Vietnamese hymns, built to replace SearXNG's upstream engines for hymn searches. `hymncrawl` crawls the configured web sources (`config/sources.json`: truongca.com hymn categories and www.dieuca.net) politely: robots.txt, at least 5 s plus up to 3 s jitter per request, resumable. `hymnindex` builds a read-only SQLite FTS5 search snapshot, and `hymnserve` serves a small local HTML interface plus a SearXNG-compatible JSON `/search` endpoint. Results show the title, a short highlighted lyric snippet and a link to the original page, never the full lyrics. The index is personal and local; never publish it.
 
-The fixture demo still works offline. `hymncrawl` can also crawl the configured web sources live (`config/sources.json`: truongca.com hymn categories and www.dieuca.net), politely: robots.txt, at least 5 s plus up to 3 s jitter per request, resumable. The index is personal and local; never publish it.
+The fixture demo is the offline way to try it: it imports 14 invented Vietnamese hymn fixtures and needs no network. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. The demo shows the original Vietnamese title, credits, opening line and a short highlighted lyric snippet. Each result links to its synthetic source page; asset addresses are shown only as text.
 
 ## Build and check offline
 
@@ -106,7 +106,7 @@ Both regular expressions are matched unanchored against a same-origin link's req
 }
 ```
 
-`config/sources.example.json` stays synthetic-only for the demo and tests. Changing `content` or `exclude` changes the parser version and refetches every page of that source on the next run; changing `seeds`/`follow`/`pages` does not.
+`config/sources.example.json` stays synthetic-only for the demo and tests. Changing `content`, `exclude` or `title` changes the parser version: every page of that source is then fetched in full and re-extracted when it next comes due (within 30 days), with no skip and no conditional GET. Changing `seeds`/`follow`/`pages` does not.
 
 ## Live crawl
 
@@ -142,6 +142,8 @@ hymnindex never replaces an existing file, so build to a new name, stop the serv
 ./bin/hymnserve -index "$data/search.sqlite"
 ```
 
+`hymnserve` rejects a `search.sqlite` built before the current snapshot schema: it stays live, but `/readyz` and search return HTTP 503. After upgrading msearch, build a fresh index from the same `state.sqlite` (`hymncrawl` migrates the state database in place).
+
 Later runs: sitemaps and listing pages are refetched every 24 h. A hymn is revisited after 30 days, or sooner when its sitemap `lastmod` moves. A hymn whose `lastmod` hasn't moved is skipped with no request; otherwise it gets a conditional GET. dieuca's ETag is blog-wide and truongca sends no ETag, so most revisits are full GETs.
 
 The summary line "crawl finished" reports fetched, saved, fallbacks (content selectors matched nothing: the site's layout may have changed), not_modified, unchanged and advanced.
@@ -157,6 +159,7 @@ GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=1 go test -tags sqlite_fts5 ./internal
 ## Service behavior
 
 - `GET /` takes `q` and optional exact `source` and `category` filters (for example, `synthetic` and `Đức Mẹ`). `page` defaults to 1. Up to 20 results are shown per page, up to page 50.
+- `GET` or `POST /search` is the SearXNG-compatible endpoint. It takes `q` and `pageno` (1–50, default 1); other parameters are ignored. `format=json` returns SearXNG-style JSON: `query`, `number_of_results`, and `results[]` with `url`, `title`, `content` (a plain-text snippet) and `engine` (the source id). Without `format`, or with `format=html`, it returns the HTML page; any other `format` gets HTTP 400, and so does a `pageno` outside 1–50. A `POST` body must be `application/x-www-form-urlencoded`, and its values override query-string values. Other methods get 405. The same limits apply as for `GET /`.
 - The raw query string is limited to 4 KiB, and search terms to 200 characters and 12 normalized words. Malformed input gets a friendly HTTP 400. At most four searches are admitted at a time; overload returns 503 immediately. The one-second search deadline includes SQLite connection wait; a timeout returns 504. The server does not log raw queries.
 - `GET /healthz` reports liveness. `GET /readyz` reports whether an index passed startup validation. With a missing or invalid snapshot, the server remains live, but readiness and search return HTTP 503. Supply a valid snapshot and restart; there is no per-request open or reload. Do not modify a snapshot while the server is using it.
 - `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. It lists every source and its origin.
@@ -210,4 +213,4 @@ engines:
     timeout: 3.0
 ```
 
-The `/search` JSON endpoint comes from T8; `pageno` is 1-50, title and URL are required, and content is a plain-text snippet.
+In this engine entry, `pageno` is 1–50, title and URL are required, and content is a plain-text snippet.
