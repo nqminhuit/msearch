@@ -18,7 +18,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
 | T7 | Real `sources.json`, README, trial of about 50 requests | draft PR; robots fix done; adding `sitemap_urls` config (minh approved) because Blogger caps atom.xml at ~150 entries (feeds cover 2,061 of 7,926 posts; `/sitemap.xml` covers all); 65 live requests used | [#12](https://github.com/nqminhuit/msearch/pull/12) | – | chacea tests, real config + README, review; rebase on T11 (live.go) |
 | T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | merged (24ce826) | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | done |
-| T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | starting | – | – | plan |
+| T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | implementing on `feature/T12-title-selector`: optional `title` list of descendant paths (e.g. `h1 strong`), then `h1`, then `<title>`; truongca title is in `h1.downloadtitle > strong` | – | – | chacea tests, review, PR |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
