@@ -226,3 +226,79 @@ func integer(t *testing.T, db *sql.DB, stmt string) int {
 	}
 	return n
 }
+
+func sourceRows(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var rows string
+	if err := db.QueryRowContext(t.Context(), `SELECT coalesce(group_concat(row, ';'), '') FROM (
+		SELECT id || '|' || origin || '|' || enabled || '|' || config_hash || '|' || next_allowed_at || '|'
+			|| paused_until || '|' || coalesce(last_success_at, 'null') || '|' || lyric_mode AS row
+		FROM sources ORDER BY id)`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func TestMigrateTextLyricModeKeepsSourcesAndEnforcesModes(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(ctx, db, statemigrations.Scripts()[:3]); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `INSERT INTO sources (id, origin, enabled, config_hash, next_allowed_at, paused_until, last_success_at, lyric_mode)
+		VALUES ('synthetic', 'https://offline.invalid', 1, 'legacy-config', 3, 123, 7, 'synthetic'),
+		('meta-src', 'https://meta.example', 0, 'meta-config', 0, 0, NULL, 'metadata-only');
+		INSERT INTO urls (id, source_id, url, kind, discovered_at, next_fetch_at, status, content_hash)
+		VALUES (17, 'synthetic', 'https://offline.invalid/hymns/paper', 'hymn', 0, 0, 'active', 'legacy-hash');
+		INSERT INTO hymns (id, url_id, title, opening_line, lyrics, assets_json, content_hash, parser_version, extracted_at, updated_at)
+		VALUES (29, 17, 'Đèn Giấy', 'Câu mở giả', 'Lời giả lập', '[]', 'legacy-hash', 'legacy-parser', 1, 2);`)
+	before := sourceRows(t, db)
+
+	store := openTestStore(t, path)
+	if got := integer(t, db, `PRAGMA user_version`); got != len(statemigrations.Scripts()) {
+		t.Fatalf("user_version = %d, want %d", got, len(statemigrations.Scripts()))
+	}
+	if after := sourceRows(t, db); after != before {
+		t.Fatalf("migration changed sources:\n%s\nwant:\n%s", after, before)
+	}
+	if h := oneHymn(t, store); h.ID != 29 || h.Title != "Đèn Giấy" || h.Lyrics != "Lời giả lập" || h.LyricMode != config.LyricModeSynthetic {
+		t.Fatalf("hymn after migration: %+v", h)
+	}
+	if n := integer(t, store.db, `SELECT count(*) FROM pragma_foreign_key_check`); n != 0 {
+		t.Fatalf("foreign key violations after migration: %d", n)
+	}
+
+	if err := store.UpsertSource(ctx, Source{ID: "text-src", Origin: "https://text.example", Enabled: true,
+		ConfigHash: "text-config", LyricMode: config.LyricModeText}); err != nil {
+		t.Fatalf("text-mode source rejected: %v", err)
+	}
+	if n := integer(t, store.db, `SELECT count(*) FROM sources WHERE id = 'text-src' AND lyric_mode = 'text'`); n != 1 {
+		t.Fatal("text-mode source was not stored")
+	}
+
+	_, err = store.db.ExecContext(ctx, `INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode)
+		VALUES ('bogus-src', 'https://bogus.example', 1, 'c', 'bogus')`)
+	var sqliteErr sqlite3.Error
+	if !errors.As(err, &sqliteErr) || sqliteErr.ExtendedCode != sqlite3.ErrConstraintCheck {
+		t.Fatalf("unknown lyric_mode was not rejected by CHECK: %v", err)
+	}
+	for _, stmt := range []string{
+		`UPDATE sources SET lyric_mode = 'text' WHERE id = 'synthetic'`,
+		`INSERT OR REPLACE INTO sources (id, origin, enabled, config_hash, lyric_mode)
+			VALUES ('meta-src', 'https://meta.example', 1, 'c', 'text')`,
+	} {
+		if _, err := store.db.ExecContext(ctx, stmt); err == nil || !strings.Contains(err.Error(), "source lyric_mode is immutable") {
+			t.Errorf("%s: got %v, want immutable lyric_mode error", stmt, err)
+		}
+	}
+	_, err = store.db.ExecContext(ctx, `INSERT INTO urls (source_id, url, kind, discovered_at, next_fetch_at, status)
+		VALUES ('no-such-source', 'https://x.example/hymn', 'hymn', 0, 0, 'active')`)
+	if !errors.As(err, &sqliteErr) || sqliteErr.ExtendedCode != sqlite3.ErrConstraintForeignKey {
+		t.Fatalf("foreign key not enforced after migration: %v", err)
+	}
+}

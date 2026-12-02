@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"msearch/internal/config"
 	"msearch/internal/index"
 	"msearch/internal/index/snapshot"
 	"msearch/internal/search"
@@ -44,7 +45,7 @@ func TestRoutesWithoutIndex(t *testing.T) {
 		{"/readyz", 503, "unavailable"},
 		{"/", 503, "Chưa có chỉ mục tìm kiếm hợp lệ"},
 		{"/?q=duc+me", 503, "Chưa có chỉ mục tìm kiếm hợp lệ"},
-		{"/about", 200, "Không có thông tin ghi công"},
+		{"/about", 200, "Đây là chỉ mục cục bộ, chỉ dùng cá nhân"},
 		{"/static/style.css", 200, "color-scheme"},
 		{"/api/search", 404, "404"},
 		{"//external.invalid/about", 404, "404"},
@@ -227,12 +228,12 @@ func TestFixtureToIndexToWeb(t *testing.T) {
 	reader, h := fixtureHandler(t, nil)
 	wantStatus(t, get(h, "/readyz"), http.StatusOK)
 	meta := reader.Metadata()
-	hostURL, err := url.Parse(meta.SourceOrigin)
+	hostURL, err := url.Parse(meta.SourceOrigins[config.SyntheticSourceID])
 	if err != nil {
 		t.Fatal(err)
 	}
 	const fullLyrics = "Khổ 1 Con treo mảnh trăng nhỏ Trên nhánh lá vừa mưa Điệp khúc Xin Mẹ hong giùm ánh bạc Cho khu vườn bớt thưa"
-	manhTrang := meta.SourceOrigin + "/hymns/manh-trang"
+	manhTrang := meta.SourceOrigins[config.SyntheticSourceID] + "/hymns/manh-trang"
 	for _, q := range []string{"duc me", "Đức Mẹ"} {
 		w := get(h, "/?"+url.Values{"q": {q}, "source": {"synthetic"}, "category": {"Đức Mẹ"}}.Encode())
 		wantStatus(t, w, http.StatusOK)
@@ -248,7 +249,7 @@ func TestFixtureToIndexToWeb(t *testing.T) {
 			t.Error("full lyrics leaked into a search result")
 		}
 		var links, marks int
-		inspectHTML(t, w, meta.SourceOrigin, func(n *html.Node) {
+		inspectHTML(t, w, meta.SourceOrigins[config.SyntheticSourceID], func(n *html.Node) {
 			switch {
 			case n.Data == "a" && attr(n, "href") == manhTrang && attr(n, "rel") == "noopener noreferrer":
 				links++
@@ -266,7 +267,7 @@ func TestFixtureToIndexToWeb(t *testing.T) {
 	}
 	w := get(h, "/about")
 	wantStatus(t, w, http.StatusOK)
-	for _, want := range []string{meta.ContentID, meta.BuiltAt.Format(time.RFC3339), meta.SourceOrigin, "<dd>14</dd>"} {
+	for _, want := range []string{meta.ContentID, meta.BuiltAt.Format(time.RFC3339), "synthetic: " + meta.SourceOrigins[config.SyntheticSourceID] + " (14 bài)", "<dd>14</dd>"} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("/about missing metadata %q", want)
 		}
@@ -295,13 +296,13 @@ func TestHostileStoredTextAndQuery(t *testing.T) {
 	if w.Header().Get("Content-Security-Policy") == "" || w.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("missing security headers: %v", w.Header())
 	}
-	for _, want := range []string{"Bài thử &#34;&gt;&lt;img", "&lt;script&gt;", "&lt;svg onload=", reader.Metadata().SourceOrigin + "/asset?x=", "a=1&amp;x=", "&lt;b&gt;lời&lt;/b&gt;"} {
+	for _, want := range []string{"Bài thử &#34;&gt;&lt;img", "&lt;script&gt;", "&lt;svg onload=", reader.Metadata().SourceOrigins[config.SyntheticSourceID] + "/asset?x=", "a=1&amp;x=", "&lt;b&gt;lời&lt;/b&gt;"} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("missing escaped or inert text %q\n%s", want, w.Body)
 		}
 	}
 	var found bool
-	inspectHTML(t, w, reader.Metadata().SourceOrigin, func(n *html.Node) {
+	inspectHTML(t, w, reader.Metadata().SourceOrigins[config.SyntheticSourceID], func(n *html.Node) {
 		switch {
 		case n.Data == "input" && attr(n, "name") == "q":
 			found = attr(n, "value") == hostile
