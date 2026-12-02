@@ -81,6 +81,7 @@ type LiveSummary struct {
 	Skipped        int64 // discovered links not queued
 	NotModified    int64 // 304 responses for hymns
 	Unchanged      int64 // hymns not fetched: feed/sitemap time not newer than the last fetch
+	Advanced       int64 // hymns made due early by a newer feed/sitemap hint
 }
 
 // RunLive crawls the configured sources until nothing is due or a cap or
@@ -105,6 +106,7 @@ type liveRun struct {
 	sources []*liveSource
 	sum     LiveSummary
 	classes [5]int64
+	started time.Time
 	runEnd  time.Time // nothing is rescheduled before this: a URL is attempted once per run
 }
 
@@ -141,7 +143,7 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 	if err != nil {
 		return LiveSummary{}, err
 	}
-	r := &liveRun{store: store, logger: logger, now: opt.now, sum: LiveSummary{RunID: runID}}
+	r := &liveRun{store: store, logger: logger, now: opt.now, started: started, sum: LiveSummary{RunID: runID}}
 	outcome, runErr := r.run(ctx, runID, cfg, opt)
 	r.sum.Outcome = outcome
 
@@ -160,7 +162,7 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 	}
 	logger.Info(msg, "run", runID, "outcome", outcome, "fetched", r.sum.Fetched, "saved", r.sum.Saved,
 		"parser_failures", r.sum.ParserFailures, "fallbacks", r.sum.Fallbacks, "queued", r.sum.Queued, "skipped", r.sum.Skipped,
-		"not_modified", r.sum.NotModified, "unchanged", r.sum.Unchanged)
+		"not_modified", r.sum.NotModified, "unchanged", r.sum.Unchanged, "advanced", r.sum.Advanced)
 	return r.sum, errors.Join(runErr, finishErr)
 }
 
@@ -299,13 +301,14 @@ func (r *liveRun) seed(ctx context.Context) (string, error) {
 
 // queue adds a discovered URL; a URL that is out of scope or owned by another
 // source or kind is counted as skipped. A hymn's feed/sitemap updated time is
-// kept as a skip hint unless it lies implausibly in the future.
+// kept as a skip hint unless it lies implausibly in the future. A hint newer than
+// the hymn's last success also makes it due now (see hintNewer).
 func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, now, updated time.Time) (int64, error) {
 	if !r.f.InScope(link) {
 		r.sum.Skipped++
 		return 0, nil
 	}
-	_, readErr := r.store.ReadURL(ctx, link)
+	prev, readErr := r.store.ReadURL(ctx, link)
 	if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
 		return 0, readErr
 	}
@@ -326,7 +329,22 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 	if errors.Is(readErr, sql.ErrNoRows) {
 		r.sum.Queued++
 	}
+	if kind == state.URLKindHymn && readErr == nil && r.hintNewer(prev, seed.ListedUpdatedAt, now) {
+		if err := r.store.DeferURL(ctx, id, now); err != nil {
+			return 0, err
+		}
+		r.sum.Advanced++
+		r.logger.Debug("newer feed hint; hymn revisit pulled forward", "source", s.ID, "url", link)
+	}
 	return id, nil
+}
+
+// hintNewer reports whether a hint postdates a successfully fetched hymn that is
+// not yet due. Failure schedules and URLs already attempted this run are left alone.
+func (r *liveRun) hintNewer(prev state.URLState, hint, now time.Time) bool {
+	lastOK := prev.LastFetchKind == state.FetchSuccess || prev.LastFetchKind == state.FetchNotModified
+	return !hint.IsZero() && lastOK && !prev.LastSuccessAt.IsZero() && hint.After(prev.LastSuccessAt) &&
+		prev.LastFetchAt.Before(r.started) && prev.NextFetchAt.After(now)
 }
 
 // nextDue returns the earliest due URL across sources that are not stopped.
