@@ -75,6 +75,8 @@ type Source struct {
 	Pages   *regexp.Regexp `json:"pages,omitempty"`
 	Content []Selector     `json:"content,omitempty"`
 	Exclude []Selector     `json:"exclude,omitempty"`
+	// Title rules are tried in order before the default h1/<title>.
+	Title []SelectorPath `json:"title,omitempty"`
 }
 
 // SitemapMode says where a web source finds sitemaps.
@@ -111,8 +113,8 @@ func (src Source) validateSynthetic() error {
 		return errors.New(`lyric_mode must be "synthetic" or "metadata-only"`)
 	}
 	if src.UserAgent != "" || len(src.Seeds) > 0 || src.Sitemaps != "" || len(src.SitemapURLs) > 0 || src.Follow != nil ||
-		src.Pages != nil || len(src.Content) > 0 || len(src.Exclude) > 0 {
-		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, sitemap_urls, follow, pages, content or exclude")
+		src.Pages != nil || len(src.Content) > 0 || len(src.Exclude) > 0 || len(src.Title) > 0 {
+		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, sitemap_urls, follow, pages, content, exclude or title")
 	}
 	return nil
 }
@@ -164,6 +166,23 @@ func (src Source) validateWeb() error {
 		if err := validSelectors(name, list); err != nil {
 			return err
 		}
+	}
+	return validTitle(src.Title)
+}
+
+func validTitle(list []SelectorPath) error {
+	if len(list) > maxSelectors {
+		return fmt.Errorf("title has more than %d selectors", maxSelectors)
+	}
+	seen := map[string]bool{}
+	for _, p := range list {
+		if !p.Valid() {
+			return errors.New("title has an invalid selector")
+		}
+		if seen[p.String()] {
+			return fmt.Errorf("title repeats selector %q", p.String())
+		}
+		seen[p.String()] = true
 	}
 	return nil
 }
@@ -295,7 +314,7 @@ func Load(r io.Reader) (Config, error) {
 func decodeSource(raw json.RawMessage) (Source, error) {
 	var src Source
 	var userAgent, sitemaps, follow, pages *string
-	var seeds, sitemapURLs, content, exclude *[]string
+	var seeds, sitemapURLs, content, exclude, title *[]string
 	err := decodeObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
 		"id":           &src.ID,
 		"origin":       &src.Origin,
@@ -308,6 +327,7 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 		"pages":        &pages,
 		"content":      &content,
 		"exclude":      &exclude,
+		"title":        &title,
 	})
 	if err != nil {
 		return Source{}, err
@@ -318,7 +338,7 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 	if err := json.Unmarshal(raw, &present); err != nil {
 		return Source{}, err
 	}
-	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "content", "exclude"} {
+	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "content", "exclude", "title"} {
 		if v, ok := present[name]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return Source{}, fmt.Errorf("field %q must not be null", name)
 		}
@@ -363,6 +383,15 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 				return Source{}, fmt.Errorf("field %q: %w", p.name, err)
 			}
 			*p.out = append(*p.out, sel)
+		}
+	}
+	if title != nil {
+		for _, t := range *title {
+			path, err := ParseSelectorPath(t)
+			if err != nil {
+				return Source{}, fmt.Errorf("field %q: %w", "title", err)
+			}
+			src.Title = append(src.Title, path)
 		}
 	}
 	return src, nil

@@ -25,13 +25,15 @@ var (
 )
 
 type Page struct {
-	Title    string // whitespace-collapsed single line
-	Text     string // display text with line and paragraph breaks
-	Fallback bool   // content selectors were given but none matched, so Text is the body fallback (template drift signal for T5a)
+	Title string // whitespace-collapsed single line
+	Text  string // display text with line and paragraph breaks
+	// TitleFallback: title rules were given but none matched non-blank text, so Title came from h1 or <title>.
+	TitleFallback bool
+	Fallback      bool // content selectors were given but none matched, so Text is the body fallback (template drift signal for T5a)
 }
 
 // Extract returns the page title and text. The input must already be UTF-8.
-func Extract(r io.Reader, content, exclude []config.Selector) (Page, error) {
+func Extract(r io.Reader, content, exclude []config.Selector, titleRules []config.SelectorPath) (Page, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxInputBytes+1))
 	if err != nil {
 		return Page{}, fmt.Errorf("extract: read page: %w", err)
@@ -46,7 +48,12 @@ func Extract(r io.Reader, content, exclude []config.Selector) (Page, error) {
 	}
 
 	skipped := func(n *html.Node) bool { return alwaysSkipped(n) || matchesAny(exclude, n) }
-	title := findTitle(doc, skipped)
+	title := ruleTitle(doc, titleRules, skipped)
+	titleFallback := false
+	if title == "" {
+		title = findTitle(doc, skipped)
+		titleFallback = len(titleRules) > 0
+	}
 	if title == "" {
 		return Page{}, ErrNoTitle
 	}
@@ -72,10 +79,10 @@ func Extract(r io.Reader, content, exclude []config.Selector) (Page, error) {
 		}
 		find(doc)
 		if len(parts) > 0 {
-			return Page{Title: title, Text: strings.Join(parts, "\n\n")}, nil
+			return Page{Title: title, Text: strings.Join(parts, "\n\n"), TitleFallback: titleFallback}, nil
 		}
 		if anyMatch(doc, content, skipped) {
-			return Page{Title: title}, nil
+			return Page{Title: title, TitleFallback: titleFallback}, nil
 		}
 	}
 
@@ -83,7 +90,7 @@ func Extract(r io.Reader, content, exclude []config.Selector) (Page, error) {
 	if body := findElement(doc, "body"); body != nil {
 		text = displayText(body, func(n *html.Node) bool { return skipped(n) || boilerplate(n) })
 	}
-	return Page{Title: title, Text: text, Fallback: len(content) > 0}, nil
+	return Page{Title: title, Text: text, Fallback: len(content) > 0, TitleFallback: titleFallback}, nil
 }
 
 func matchesAny(sels []config.Selector, n *html.Node) bool {
@@ -160,6 +167,35 @@ func findElement(n *html.Node, tag string) *html.Node {
 		}
 	}
 	return nil
+}
+
+// ruleTitle returns the text of the first non-blank match of the first rule that has one.
+func ruleTitle(doc *html.Node, rules []config.SelectorPath, skipped func(*html.Node) bool) string {
+	for _, rule := range rules {
+		var find func(*html.Node) string
+		find = func(n *html.Node) string {
+			if n.Type == html.ElementNode {
+				if skipped(n) {
+					return ""
+				}
+				if rule.Matches(n) {
+					if t := collapsedText(n, skipped); t != "" {
+						return t
+					}
+				}
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if t := find(c); t != "" {
+					return t
+				}
+			}
+			return ""
+		}
+		if t := find(doc); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 func findTitle(doc *html.Node, skipped func(*html.Node) bool) string {
