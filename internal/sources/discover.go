@@ -81,7 +81,7 @@ func (r LinkRules) Classify(link string) LinkClass {
 type HTMLLinks struct {
 	Follow  []string
 	Pages   []string
-	Skipped int // <a href> values dropped: unsafe, off-origin, or unmatched; duplicates are not counted
+	Skipped int // <a href> values dropped: unsafe, off-origin, or unmatched (each occurrence); repeats of kept links are not counted
 }
 
 func checkDiscoveryBase(base *url.URL) error {
