@@ -6,10 +6,10 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
-| T1 | Robots TTL counts from our own receipt; delete diagnostic tests | plan done, implementing on `fix/robots-ttl-from-receipt` | – | – | stacea, then chacea, then draft PR |
+| T1 | Robots TTL counts from our own receipt; delete diagnostic tests | fix pushed on `fix/robots-ttl-from-receipt`, chacea writing tests | – | gh is the EMU account, cannot open PRs on nqminhuit/msearch | minh fixes gh auth or opens the draft PR |
 | T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | starting | – | – | plan |
-| T2 | Source config v2; owns the selector grammar (`config.Selector`) | plan done, implementing on `feature/T2-source-config-v2` | – | – | stacea, then chacea, then draft PR |
-| T3 | Discovery parsers with no network access | plan done, implementing on `t3-discovery-parsers` | – | – | stacea, then chacea, then draft PR |
+| T2 | Source config v2; owns the selector grammar (`config.Selector`) | code pushed on `feature/T2-source-config-v2` (b6126a4), chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
+| T3 | Discovery parsers with no network access | code pushed on `t3-discovery-parsers` (0723bb7), chacea writing tests | – | gh EMU account cannot open PRs | minh fixes gh auth or opens the draft PR |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | waiting on T2 | – | T2 merged | start when T2 merges |
 | T4 | Generic extractor | waiting on T2 | – | T2 merged | start when T2 merges |
 | T8 | SearXNG-compatible `/search` returning JSON | waiting on T6, T10 | – | T6 and T10 merged | start when both merge |
@@ -21,6 +21,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 Overlaps (soft):
 - T6 and T10 both edit `internal/search/search.go`. T6 owns the query and snippet columns; T10 owns the source filter and `Open`/metadata. Whichever merges second rebases.
 - T3 and T2 (agreed): `follow` and `pages` are single `*regexp.Regexp` values, matched unanchored against the RequestURI (path + `?query`) after the same-origin check; `pages` wins when both match; nil matches nothing. T3 (`internal/sources/discover.go`) does not import config.
+- T2 API (for T4, T5a): `config.Selector{Kind, Name}`, `config.ParseSelector`, `Selector.Matches(*html.Node)`, `Source.Content`/`.Exclude []Selector`, `Source.Follow`/`.Pages *regexp.Regexp`, `Source.Seeds`, `Source.Sitemaps == config.SitemapsRobots`, `Source.UserAgent`.
 - T5a: Blogger `atom.xml?max-results=500` feeds carry full post content and may exceed the 5 MiB XML cap in the fetcher and T3 parser; T5a must handle that (e.g. smaller `max-results` or a raised cap for feeds).
 - T9 and T8 both touch `cmd/hymnserve`. T8 adds routes in `internal/web`; T9 changes only the `-listen` check and adds the Containerfile.
 - Migrations: T10 takes `0004`; T5b takes `0005` if it needs one.
