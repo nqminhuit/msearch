@@ -12,10 +12,10 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T3 | Discovery parsers with no network access | merged (438f977) | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | done |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | merged (9fe56d7) | [#6](https://github.com/nqminhuit/msearch/pull/6) | – | done |
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
-| T8 | SearXNG-compatible `/search` returning JSON | starting | – | – | plan |
+| T8 | SearXNG-compatible `/search` returning JSON | draft PR open, chacea writing tests | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | tests, review, merge |
 | T5a | `hymncrawl` live crawl loop, resume, caps | starting | – | – | plan |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
-| T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on T8 PR | – | T8 has a PR; SearXNG podman network and alias from minh | ask minh for the network and alias |
+| T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on minh | – | SearXNG not found on this machine; minh to approve scope (network as README placeholder) | start once minh approves |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
