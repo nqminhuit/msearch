@@ -16,12 +16,12 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T5a | `hymncrawl` live crawl loop, resume, caps | merged (5b4ce34) | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | done |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | merged (37703d3) | [#10](https://github.com/nqminhuit/msearch/pull/10) | – | done |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
-| T7 | Real `sources.json`, README, trial of about 50 requests | merged (ea5d3a5); robots no-final-newline fix, `sitemap_urls`, `config/sources.json` (truongca 7 categories, dieuca www + sitemap.xml), README live-crawl section; ~80 live requests | [#12](https://github.com/nqminhuit/msearch/pull/12) | – | done; minh runs the full crawl after T12 merges |
+| T7 | Real `sources.json`, README, trial of about 50 requests | merged (ea5d3a5): robots no-final-newline fix, `sitemap_urls`, `config/sources.json` (truongca 7 categories, dieuca www + sitemap.xml), README live-crawl section; ~80 live requests | [#12](https://github.com/nqminhuit/msearch/pull/12) | – | done |
 | T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | merged (24ce826) | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | done |
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | done |
 | T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | merged (dd625e1) | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | done |
 | T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | merged (de5306f) | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | done; check `outdated` in the next full crawl |
-| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, daily refresh | merged (0375bdd); schedule gated on repo variable `CRAWL_SCHEDULE=on`; cron every 6 h; state in Actions cache only | [#16](https://github.com/nqminhuit/msearch/pull/16) | – | merged (0375bdd); 10 min test passed (cache save/restore, re-dispatch); full chain started 10:44 UTC, run 46864280276, ~3 links of 330 min | minh: after index-latest is published, verify download + sha256 per README, then `CRAWL_SCHEDULE=on` |
+| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, refresh every 6 h | merged (0375bdd); schedule gated on repo variable `CRAWL_SCHEDULE` (not yet on); state in Actions cache only; 10 min test passed; first full chain running (run 46864280276, from 10:44 UTC) | [#16](https://github.com/nqminhuit/msearch/pull/16) | – | minh: when `index-latest` is published, verify download + sha256 per README, then `CRAWL_SCHEDULE=on` |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -51,11 +51,25 @@ Overlaps (soft):
 
 ## Conductor handoff
 
-- State: every planned ticket (T1–T12) is merged into `master`; last merge `5a1afc3` (T12). All worker branches and worktrees are cleaned up.
-- Pending: first full Actions crawl running (run 46864280276, from 10:44 UTC, ~3 links of 330 min); unsupervised, minh reports issues. No workers in the set.
-- Next for minh: start the Actions crawl: `GH_CONFIG_DIR=~/.config/gh-personal gh workflow run crawl.yml -f allow_empty_state=true -f max_duration=10m` as a test (check cache save/restore), then the full chain, then `gh variable set CRAWL_SCHEDULE --body on` after the first index publish; download `index-latest` and serve. Afterwards check truongca's page count, `outdated`, and re-time a common-word search.
-- Possible follow-ups (not planned): IPv4-only bind for `0.0.0.0` (T9 note). (Parser-version refetch is now T14.)
-- Rules: `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; workers merge only on minh's in-pane OK; worker handoffs are committed by the conductor with the board.
+- **State:** T1–T15 are all merged into `master` (latest code merge `0375bdd`, T15). Every worker branch and worktree is cleaned up. The set `msearch` holds only the conductor, with no workers.
+- **Running:** the first full crawl on GitHub Actions, run `46864280276`, started 10:44 UTC on 2026-12-02. It's ~3 chained links of up to 330 min each, so `index-latest` should appear about 16 h later. minh isn't having it supervised and will report problems.
+- **Next for minh:**
+  1. When `index-latest` is published, download it and verify the sha256 per the README.
+  2. Turn on the 6-hourly refresh: `GH_CONFIG_DIR=~/.config/gh-personal gh variable set CRAWL_SCHEDULE --body on`.
+  3. From the first index, check truongca's page count, the `outdated` and `fallbacks` counters, and re-time a common-word search (offline estimate ~20–30 ms).
+  4. When SearXNG is set up, fill in its podman network and alias in the README container example and test the `json_engine` entry (`!ms`).
+- **Candidate tickets (not planned; propose to minh first):**
+  - an index updater script plus a systemd timer that downloads `index-latest`, verifies the sha256, swaps the index and restarts `hymnserve`;
+  - IPv4-only bind for `0.0.0.0` (T9 note);
+  - more sources through config, each with a short trial.
+- **minh's decisions to keep:**
+  - The index may be public (T15 release asset). `state.sqlite` stays in the Actions cache only, never published.
+  - Spacing is 5 s plus up to 3 s jitter. A no-cache robots.txt is reused in memory for 1 h.
+  - Liturgical listings on truongca are not followed. `lyric_mode` is `text` for both sources.
+- **Rules:**
+  - `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; never `gh auth login/logout/switch`, because the keyring is shared with the work account.
+  - Workers merge (squash) only on minh's in-pane OK, and do their own cleanup.
+  - The conductor commits worker handoffs together with the board, on `master`.
 
 ## Task
 
