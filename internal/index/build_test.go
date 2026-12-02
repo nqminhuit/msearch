@@ -454,7 +454,7 @@ func TestSnippetAlignmentWithUnusualText(t *testing.T) {
 	}
 	hymn := state.Hymn{
 		SourceID: config.SyntheticSourceID, URL: target, Title: "Bản Thử Lạ", ParserVersion: "test-v1",
-		Lyrics: "Khổ 2: 10-12 Mẹ hong abcd x ́ y \x01 zebra",
+		Lyrics: "Khổ 2: 10-12 Me\u0323 tra\u0306ng hong ab\uE000cd x \u0301 y \x01 \u0110u\u031bc\u0301 zebra",
 	}
 	if err := errors.Join(store.UpsertHymn(t.Context(), hymn), store.Close()); err != nil {
 		t.Fatal(err)
@@ -466,7 +466,7 @@ func TestSnippetAlignmentWithUnusualText(t *testing.T) {
 	for _, tt := range []struct {
 		query string
 		want  []string
-	}{{"zebra", []string{"zebra"}}, {"cd", []string{"cd"}}} {
+	}{{"zebra", []string{"zebra"}}, {"cd", []string{"cd"}}, {"duc", []string{"\u0110u\u031bc\u0301"}}} {
 		r := resultByURL(t, reader, tt.query, target)
 		if got := matchedTexts(r.Snippet); !slices.Equal(got, tt.want) {
 			t.Errorf("query %q: matched parts %q, want %q; parts %+v", tt.query, got, tt.want, r.Snippet)
