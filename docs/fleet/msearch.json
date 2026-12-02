@@ -11,10 +11,6 @@
       "stop": "Bring the board up to date and write the Conductor handoff section, then stop."
     },
     {
-      "name": "T7",
-      "start": "Read docs/handoff/T7.md first (Conductor brief), then docs/handoff/msearch.md, T5a.md and T5b.md, then plan T7. Ask minh in this pane before any live request. Report STATUS lines to msearch-conductor."
-    },
-    {
       "name": "T12",
       "start": "Read docs/handoff/T12.md first (Conductor brief), then docs/handoff/msearch.md, T2.md and T4.md, then plan and implement T12. Report STATUS lines to msearch-conductor."
     }
