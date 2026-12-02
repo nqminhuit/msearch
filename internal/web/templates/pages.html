@@ -36,12 +36,14 @@
     <ol class="results">
     {{range .Page.Results}}
       <li>
-        <h3>{{.Title}}</h3>
+        <h3><a href="{{.URL}}" rel="noopener noreferrer">{{.Title}}</a></h3>
+        <p class="domain">{{.Domain}}</p>
+        {{if .Snippet}}<p class="snippet">{{range .Snippet}}{{if .Match}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</p>{{end}}
         {{if .Composer}}<p>Nhạc: {{.Composer}}</p>{{end}}
         {{if .Lyricist}}<p>Lời: {{.Lyricist}}</p>{{end}}
         {{if .OpeningLine}}<p>Câu mở đầu: {{.OpeningLine}}</p>{{end}}
         {{if .Categories}}<p>Chủ đề: {{range $i, $category := .Categories}}{{if $i}}, {{end}}{{$category}}{{end}}</p>{{end}}
-        <p>Nguồn: {{.SourceID}} — <span class="address">{{.URL}}</span></p>
+        <p>Nguồn: {{.SourceID}}</p>
         {{if .Assets}}
           <ul>
           {{range .Assets}}
@@ -67,7 +69,7 @@
 {{template "header"}}
 <h1>Giới thiệu</h1>
 <p>Đây là bản thử nghiệm ngoại tuyến. Bài hát, tên tác giả, trang nguồn và tài liệu đều do dự án tạo ra để thử nghiệm, không phải dữ liệu từ một trang web thật.</p>
-<p>Địa chỉ nguồn và tài liệu chỉ hiển thị dưới dạng văn bản. Không có thông tin ghi công nguồn thật hoặc địa chỉ liên hệ/gỡ bỏ cho bản thử nghiệm này.</p>
+<p>Mỗi kết quả liên kết tới trang nguồn; địa chỉ tài liệu chỉ hiển thị dưới dạng văn bản. Không có thông tin ghi công nguồn thật hoặc địa chỉ liên hệ/gỡ bỏ cho bản thử nghiệm này.</p>
 {{if .Ready}}
 <h2>Chỉ mục đang dùng</h2>
 <dl>
