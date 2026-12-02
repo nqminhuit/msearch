@@ -182,3 +182,20 @@ func TestLoadFixturesLocalBounds(t *testing.T) {
 		}
 	})
 }
+
+const webSourceJSON = `{"id":"dieuca","origin":"https://dieuca.net","lyric_mode":"metadata-only","user_agent":"msearch/0.1 (+local)","seeds":["https://dieuca.net/","https://dieuca.net/search/label/x?max-results=20"],"sitemaps":"robots","follow":"^/theloai/","pages":"^/nhac/\\d+-","content":["#post-body",".entry-content","article"],"exclude":[".share","nav"]}`
+
+func TestRejectsWebSource(t *testing.T) {
+	cfg, err := config.Load(strings.NewReader(`{"sources":[` + webSourceJSON + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := cfg.Sources[0]
+	if _, err := ParseHymn(web, "x", strings.NewReader("<html></html>")); err == nil {
+		t.Fatal("ParseHymn accepted a web source")
+	}
+	hymns, err := LoadFixtures(t.Context(), web, validDir)
+	if err == nil || hymns != nil {
+		t.Fatalf("LoadFixtures(web) = %d hymns, %v; want nil and error", len(hymns), err)
+	}
+}
