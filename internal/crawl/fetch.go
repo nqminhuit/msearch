@@ -21,7 +21,7 @@ import (
 const (
 	runTimeout     = 15 * time.Minute
 	requestTimeout = 20 * time.Second
-	minSpacing     = 10 * time.Second
+	minSpacing     = 5 * time.Second
 	maxJitter      = 3 * time.Second
 	pauseFallback  = 24 * time.Hour
 	writeTimeout   = 2 * time.Second
