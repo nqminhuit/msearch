@@ -10,10 +10,10 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | merged (10fa7f6) | [#1](https://github.com/nqminhuit/msearch/pull/1) | – | done |
 | T2 | Source config v2; owns the selector grammar (`config.Selector`) | merged (67f86b6) | [#3](https://github.com/nqminhuit/msearch/pull/3) | – | done |
 | T3 | Discovery parsers with no network access | merged (438f977) | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | done |
-| T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | ready for review, 2 review rounds passed, CI green on c7b67ca | [#6](https://github.com/nqminhuit/msearch/pull/6) | merge denied by T10 session permission check | minh confirms merge in T10 pane or merges #6 |
+| T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | merged (9fe56d7) | [#6](https://github.com/nqminhuit/msearch/pull/6) | – | done |
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
-| T8 | SearXNG-compatible `/search` returning JSON | waiting on T10 | – | T10 merged (T6 merged) | start when T10 merges |
-| T5a | `hymncrawl` live crawl loop, resume, caps | waiting on T10 | – | T10 merged (T1–T4 merged) | start when all merge |
+| T8 | SearXNG-compatible `/search` returning JSON | starting | – | – | plan |
+| T5a | `hymncrawl` live crawl loop, resume, caps | starting | – | – | plan |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on T8 PR | – | T8 has a PR; SearXNG podman network and alias from minh | ask minh for the network and alias |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
@@ -26,7 +26,7 @@ Overlaps (soft):
 - T6 and T10 both edit `internal/search/search.go`. T6 owns the query and snippet columns; T10 owns the source filter and `Open`/metadata. Whichever merges second rebases.
 - T3 and T2 (agreed): `follow` and `pages` are single `*regexp.Regexp` values, matched unanchored against the RequestURI (path + `?query`) after the same-origin check; `pages` wins when both match; nil matches nothing. T3 (`internal/sources/discover.go`) does not import config.
 - T6 design (for T10, T8): `hymn_fts` becomes external-content over `documents` (new `authors`/`lyrics` display columns); snapshot SchemaVersion 1→2; bounded lyric snippet (≤24 tokens) shown, full lyrics never, metadata-only gets no snippet. `Result.Domain`, `Result.Snippet []SnippetPart{Text, Match}`, `Result.SnippetText()` (plain, for T8 `content`). T10 rebases on T6, takes SchemaVersion 3, and lets mode `text` get snippets; for `text`, `document.Lyrics` must be byte-identical to the string passed to `normalize.Text` for the FTS lyrics column, or highlights drift. T6 leaves T10's area alone (source filter, `SameOriginLink`, `Open`/`checkReady`/`Metadata`, provenance).
-- T6 heads-ups: SchemaVersion 2 means `search.Open` rejects old `search.sqlite`, so rebuild the index before serving. `snippet()` likely runs for every matching row before `ORDER BY bm25 LIMIT`; T7's trial must time a common-word query, and if it nears the 1 s timeout, rank top-N rowids in a subquery first.
+- T6 heads-ups: SchemaVersion 2 means `search.Open` rejects old `search.sqlite`, so rebuild the index before serving (T10 makes it SchemaVersion 3). `snippet()` likely runs for every matching row before `ORDER BY bm25 LIMIT`; T7's trial must time a common-word query, and if it nears the 1 s timeout, rank top-N rowids in a subquery first.
 - T10 plan (for T8): snapshot SchemaVersion 3, `Metadata().SourceOrigins map[id]origin` replaces `SourceOrigin`; each result is checked against its own source's origin; `/about` lists all sources. Mode matrix: synthetic id → `.invalid` + synthetic/metadata-only; web ids → real HTTPS + metadata-only/text.
 - T4 API (for T5a): `extract.Extract(r, src.Content, src.Exclude) (Page{Title, Text, Fallback}, error)`; `extract.Version` = `"generic-v1"` for ParserVersion; errors `ErrNoTitle`, `ErrTooLarge` (over 2 MiB); input must be UTF-8; `Fallback` means `content` matched nothing.
 - T2 API (for T4, T5a): `config.Selector{Kind, Name}`, `config.ParseSelector`, `Selector.Matches(*html.Node)`, `Source.Content`/`.Exclude []Selector`, `Source.Follow`/`.Pages *regexp.Regexp`, `Source.Seeds`, `Source.Sitemaps == config.SitemapsRobots`, `Source.UserAgent`.
@@ -36,7 +36,7 @@ Overlaps (soft):
 - T4 notes for T5a/T7: no `content` match falls back to body minus boilerplate with `Page.Fallback=true`; extractor is UTF-8 only (invalid bytes → U+FFFD), so T5a owns charset conversion; title is the first non-excluded `h1`, so dieuca config should exclude `header` (Blogger header h1 can be the site name); Blogger bodies are often `id="post-body-<digits>"`, so `#post-body` may miss: T7 checks live, `.post-body` may be safer; truongca has no known content container and uses the body path.
 - T5a: Blogger `atom.xml?max-results=500` feeds carry full post content and may exceed the 5 MiB XML cap in the fetcher and T3 parser; T5a must handle that (e.g. smaller `max-results` or a raised cap for feeds).
 - T9 and T8 both touch `cmd/hymnserve`. T8 adds routes in `internal/web`; T9 changes only the `-listen` check and adds the Containerfile.
-- Migrations: T10 takes `0004`; T5b takes `0005` if it needs one.
+- Migrations: `0004` is T10 (merged). T5a takes `0005` if it needs one; T5b takes the next free number.
 
 ## Task
 
