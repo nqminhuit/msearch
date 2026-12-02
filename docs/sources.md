@@ -39,3 +39,9 @@ The published notices identify specific restrictions but do not resolve all perm
 **Offline-only path (Milestone A):** Use locally authored synthetic HTML and invented hymn metadata/text to test parsing, normalization, indexing, and rendering without outbound requests or real-source content. Mark fixtures as synthetic and do not claim that they represent either site's actual layouts or that either site has been validated. Use no copied lyrics, HTML, or assets.
 
 **Phase 0 acceptance:** The two-candidate review is recorded. The live-source criteria remain unmet: no candidate has documented acceptable crawl *and* content-use policy, no real fixture set is cleared, and no actual crawler identity/contact is ready. Synthetic fixtures permit offline development only.
+
+## B6a — Trường Ca robots policy check (2026-12-02 UTC)
+
+- **Request:** One manual HTTPS GET attempt to `https://truongca.com/robots.txt`, started at **2026-12-02T01:51:55Z**. `curl -q` ignored local configuration and used direct HTTPS with normal TLS verification, no proxy, cookies, or credentials, and the user agent `msearch manual policy check`. Limits: 5-second connection timeout, 15-second total timeout, 32,768-byte body cap, no redirects or retries.
+- **Observed response:** HTTP **200**, `Content-Type: text/plain`, 377 bytes downloaded. Curl exited successfully and reported one connection, zero redirects followed, and zero retries. No other URLs were requested.
+- **Policy evidence:** A local shell syntax error prevented inspection of the downloaded body before the temporary file was removed. User-agent groups, path rules, crawl delays, and sitemap declarations were therefore not verified for B6a. The attempt was not repeated, and the Phase 0 observations above are not evidence of the current rules. The HTTP response does not establish permission to crawl or reuse content.
