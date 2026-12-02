@@ -347,3 +347,85 @@ func TestDeferURLChangesOnlySchedule(t *testing.T) {
 		t.Fatalf("rejected defer changed the URL: %+v", got)
 	}
 }
+
+func TestAdvanceOutdatedHymns(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, Source{ID: "a", Origin: "https://a.invalid", Enabled: true, ConfigHash: "test"})
+	addSource(t, s, Source{ID: "b", Origin: "https://b.invalid", Enabled: true, ConfigHash: "test"})
+	now := unixTime(1_000_000)
+	due := now.Add(30 * 24 * time.Hour)
+	success := func(fetched, next time.Time) FetchOutcome {
+		return FetchOutcome{Kind: FetchSuccess, FetchedAt: fetched, NextFetchAt: next, HTTPStatus: 200, ETag: `"v1"`}
+	}
+	saveHymn := func(source, url, version string, out FetchOutcome) {
+		t.Helper()
+		h := fixtureHymn()
+		h.SourceID, h.URL, h.ParserVersion = source, url, version
+		if err := s.SaveHymnFetch(ctx, h, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record := func(url string, out FetchOutcome) {
+		t.Helper()
+		if err := s.RecordFetch(ctx, mustURL(t, s, url).ID, out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const (
+		moved     = "https://a.invalid/hymn/moved"
+		notMod    = "https://a.invalid/hymn/not-modified"
+		current   = "https://a.invalid/hymn/current"
+		otherSrc  = "https://b.invalid/hymn/other-source"
+		failing   = "https://a.invalid/hymn/failure"
+		missing   = "https://a.invalid/hymn/missing"
+		parserBad = "https://a.invalid/hymn/parser-failure"
+		due1      = "https://a.invalid/hymn/already-due"
+		listing   = "https://a.invalid/list"
+		neverRun  = "https://a.invalid/hymn/never-fetched"
+		backoff   = 1 * time.Hour
+	)
+	saveHymn("a", moved, "v1", success(now.Add(-2*time.Hour), due))
+	saveHymn("a", notMod, "v1", success(now.Add(-2*time.Hour), due))
+	record(notMod, FetchOutcome{Kind: FetchNotModified, FetchedAt: now.Add(-time.Hour), NextFetchAt: due,
+		HTTPStatus: 304, ETag: `W/"v1"`})
+	saveHymn("a", current, "v2", success(now.Add(-2*time.Hour), due))
+	saveHymn("b", otherSrc, "v1", success(now.Add(-2*time.Hour), due))
+	saveHymn("a", failing, "v1", success(now.Add(-2*time.Hour), due))
+	record(failing, FetchOutcome{Kind: FetchFailure, FetchedAt: now.Add(-time.Hour), NextFetchAt: now.Add(backoff)})
+	saveHymn("a", missing, "v1", success(now.Add(-2*time.Hour), due))
+	record(missing, FetchOutcome{Kind: FetchMissing, FetchedAt: now.Add(-time.Hour), NextFetchAt: now.Add(backoff), HTTPStatus: 404})
+	saveHymn("a", parserBad, "v1", success(now.Add(-2*time.Hour), due))
+	record(parserBad, FetchOutcome{Kind: FetchParserFailure, FetchedAt: now.Add(-time.Hour), NextFetchAt: now.Add(backoff), HTTPStatus: 200})
+	saveHymn("a", due1, "v1", success(now.Add(-2*time.Hour), now.Add(-time.Hour)))
+	queueTestURL(t, s, URLSeed{SourceID: "a", URL: listing, Kind: URLKindListing, DiscoveredAt: now, NextFetchAt: due})
+	record(listing, success(now.Add(-2*time.Hour), due))
+	queueTestURL(t, s, URLSeed{SourceID: "a", URL: neverRun, Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: due})
+
+	n, err := s.AdvanceOutdatedHymns(ctx, "a", "v2", now)
+	if err != nil || n != 2 {
+		t.Fatalf("AdvanceOutdatedHymns = %d, %v; want 2 moved", n, err)
+	}
+	for url, want := range map[string]time.Time{
+		moved: now, notMod: now, current: due, otherSrc: due, failing: now.Add(backoff),
+		missing: now.Add(backoff), parserBad: now.Add(backoff), due1: now.Add(-time.Hour),
+		listing: due, neverRun: due,
+	} {
+		if got := mustURL(t, s, url); !got.NextFetchAt.Equal(want) {
+			t.Fatalf("%s next fetch %v, want %v", url, got.NextFetchAt, want)
+		}
+	}
+
+	for _, bad := range []struct {
+		source, version string
+		at              time.Time
+	}{
+		{"", "v2", now},
+		{"a", "", now},
+		{"a", "v2", time.Time{}},
+	} {
+		if _, err := s.AdvanceOutdatedHymns(ctx, bad.source, bad.version, bad.at); err == nil {
+			t.Fatalf("AdvanceOutdatedHymns(%q, %q, %v) accepted invalid input", bad.source, bad.version, bad.at)
+		}
+	}
+}
