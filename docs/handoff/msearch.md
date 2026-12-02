@@ -17,7 +17,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | merged (37703d3) | [#10](https://github.com/nqminhuit/msearch/pull/10) | – | done |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
 | T7 | Real `sources.json`, README, trial of about 50 requests | recon and truongca trial done (34 requests); fixing robots parse bug (dieuca robots.txt has no final newline) | – | – | robots fix (stacea → chacea), dieuca trial, config + README, PR |
-| T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | plan done, implementing on `t11-hint-pulls-revisit` (no migration) | – | – | stacea, then chacea, then PR |
+| T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | ready for review, 2 rounds clean, CI green | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | minh confirms merge in T11 pane, then cleanup |
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | proposed by T7 | – | minh to approve | – |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
