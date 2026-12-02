@@ -1,6 +1,6 @@
 # msearch — personal Vietnamese hymn search
 
-msearch is a personal, local live search engine for Vietnamese hymns, built to replace SearXNG's upstream engines for hymn searches. `hymncrawl` crawls the configured web sources (`config/sources.json`: truongca.com hymn categories and www.dieuca.net) politely: robots.txt, at least 5 s plus up to 3 s jitter per request, resumable. `hymnindex` builds a read-only SQLite FTS5 search snapshot, and `hymnserve` serves a small local HTML interface plus a SearXNG-compatible JSON `/search` endpoint. Results show the title, a short highlighted lyric snippet and a link to the original page, never the full lyrics. The index is personal and local; never publish it.
+msearch is a personal, local live search engine for Vietnamese hymns, built to replace SearXNG's upstream engines for hymn searches. `hymncrawl` crawls the configured web sources (`config/sources.json`: truongca.com hymn categories and www.dieuca.net) politely: robots.txt, at least 5 s plus up to 3 s jitter per request, resumable. `hymnindex` builds a read-only SQLite FTS5 search snapshot, and `hymnserve` serves a small local HTML interface plus a SearXNG-compatible JSON `/search` endpoint. Results show the title, a short highlighted lyric snippet and a link to the original page, never the full lyrics. msearch stays personal, but a GitHub Actions workflow publishes the built index as a public release asset (see GitHub Actions crawl below); crawl state is not released.
 
 The fixture demo is the offline way to try it: it imports 14 invented Vietnamese hymn fixtures and needs no network. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. The demo shows the original Vietnamese title, credits, opening line and a short highlighted lyric snippet. Each result links to its synthetic source page; asset addresses are shown only as text.
 
@@ -147,6 +147,38 @@ hymnindex never replaces an existing file, so build to a new name, stop the serv
 Later runs: sitemaps and listing pages are refetched every 24 h. A hymn is revisited after 30 days, or sooner when its sitemap `lastmod` moves. A hymn whose `lastmod` hasn't moved is skipped with no request; otherwise it gets a conditional GET. dieuca's ETag is blog-wide and truongca sends no ETag, so most revisits are full GETs.
 
 The summary line "crawl finished" reports fetched, saved, fallbacks (content selectors matched nothing: the site's layout may have changed), not_modified, unchanged, advanced and outdated (stored pages made due because selectors changed).
+
+## GitHub Actions crawl
+
+The `Crawl` workflow (`.github/workflows/crawl.yml`) crawls in chained jobs of up to 5.5 h (the job limit is 6 h). The crawl state lives in the Actions cache: each job restores it, resumes, saves it and re-dispatches itself until the crawl is done. It then builds the index and uploads `search.sqlite` and `search.sqlite.sha256` to the rolling `index-latest` release. After that it runs every 6 h (discovery is due 24 h after its last fetch, so a daily cron could land just before and skip a day); an unchanged index is not re-uploaded. Only one run goes at a time.
+
+Start with `gh workflow run crawl.yml -f allow_empty_state=true` for the first crawl, then `gh variable set CRAWL_SCHEDULE --body on` to enable the schedule (`gh variable delete CRAWL_SCHEDULE` disables it; the schedule is off until the variable is set). For a manual refresh, run `gh workflow run crawl.yml`.
+
+Caveats:
+
+- A run fails rather than recrawl from scratch when the state cache is missing (caches unused for 7 days are evicted). Rerun with `allow_empty_state=true` to start over; a full crawl takes most of a day.
+- GitHub disables schedules in public repositories after 60 days without repository activity. Re-enable it with `gh workflow enable crawl.yml` within 7 days, before the state cache is evicted.
+- A chain stops after 8 links or after a run with no progress. `sources-stopped` and errors fail the run, and the next scheduled run retries.
+- Workflows in pull requests can read this public repository's caches, so treat the crawl state as public too.
+
+Download and serve the published index into a new directory, so a live file is never overwritten:
+
+```sh
+dir=$(mktemp -d ~/msearch-index.XXXXXX) && cd "$dir"
+base=https://github.com/nqminhuit/msearch/releases/download/index-latest
+curl -fLO "$base/search.sqlite" && curl -fLO "$base/search.sqlite.sha256"
+sha256sum -c search.sqlite.sha256
+```
+
+Or fetch both with `gh release download index-latest -R nqminhuit/msearch -p 'search.sqlite*' -D "$dir"`. Then stop the server, move `search.sqlite` into place and restart. For the container, stop it, copy the file in and start it again:
+
+```sh
+podman stop msearch
+podman cp search.sqlite msearch:/data/search.sqlite
+podman start msearch
+```
+
+`hymnserve` must be built from a commit with the same snapshot schema; the release notes name the commit the index was built from.
 
 ## Offline crawl smoke test
 

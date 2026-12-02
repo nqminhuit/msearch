@@ -1,0 +1,114 @@
+name: Crawl
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      max_duration:
+        description: 'Crawl time limit as Nm, at most 330m'
+        type: string
+        default: 330m
+      chain:
+        description: 'Link number in a chain of self-dispatched runs'
+        type: number
+        default: 0
+      allow_empty_state:
+        description: 'Permit starting with no cached state (first crawl or after cache loss)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: msearch-crawl
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    # The schedule stays off until the owner sets the repository variable CRAWL_SCHEDULE=on.
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || vars.CRAWL_SCHEDULE == 'on')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+      # Scheduled runs have no inputs, so the dispatch defaults are repeated here.
+      MAX_DURATION: ${{ inputs.max_duration || '330m' }}
+      CHAIN: ${{ inputs.chain || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.1'
+          check-latest: false
+      - run: make build
+      - name: Set state directory
+        run: echo "STATE_DIR=$RUNNER_TEMP/msearch-state" >>"$GITHUB_ENV"
+      - name: Validate inputs
+        run: |
+          if ! [[ "$MAX_DURATION" =~ ^[1-9][0-9]*m$ ]] || (( ${MAX_DURATION%m} > 330 )); then
+            echo "::error::max_duration must be Nm with N between 1 and 330, got '$MAX_DURATION'"
+            exit 1
+          fi
+          if ! [[ "$CHAIN" =~ ^[0-9]+$ ]]; then
+            echo "::error::chain must be a non-negative integer, got '$CHAIN'"
+            exit 1
+          fi
+      - name: Restore crawl state
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.STATE_DIR }}
+          key: crawl-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: crawl-state-
+      - name: Guard against an empty state
+        env:
+          MATCHED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
+          ALLOW_EMPTY: ${{ inputs.allow_empty_state || 'false' }}
+        run: |
+          if [ -z "$MATCHED_KEY" ] && [ "$ALLOW_EMPTY" != "true" ]; then
+            echo "::error::No cached crawl state found. Continuing would start a full recrawl whose cache save shadows the good state. Rerun with allow_empty_state=true only on purpose."
+            exit 1
+          fi
+          mkdir -p "$STATE_DIR"
+      - name: Crawl
+        id: crawl
+        timeout-minutes: 340
+        env:
+          MAX_CHAIN: '8'
+        run: .github/scripts/crawl-step.sh
+      - name: Save crawl state
+        id: save
+        if: always() && steps.crawl.outcome != 'skipped' && steps.crawl.outputs.state_exists == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.STATE_DIR }}
+          key: crawl-state-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Dispatch next link
+        if: success() && steps.crawl.outputs.action == 'continue' && steps.save.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh workflow run crawl.yml --ref master \
+            -f chain="$((CHAIN + 1))" -f max_duration="$MAX_DURATION" -f allow_empty_state=false
+      - name: Publish index
+        if: success() && steps.crawl.outputs.action == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: .github/scripts/publish-index.sh
+      - name: Stop
+        if: success() && steps.crawl.outputs.action == 'stop'
+        env:
+          REASON: ${{ steps.crawl.outputs.reason }}
+        run: |
+          echo "::error::Crawl stopped: $REASON"
+          exit 1
