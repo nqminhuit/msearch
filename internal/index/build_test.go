@@ -2,6 +2,7 @@ package index_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -191,7 +192,7 @@ func TestFixtureIndexAndRelevance(t *testing.T) {
 	} {
 		t.Run(tt.query, func(t *testing.T) {
 			p := searchPage(t, reader, search.Query{Text: tt.query})
-			target := meta.SourceOrigin + "/hymns/" + tt.slug
+			target := meta.SourceOrigins[config.SyntheticSourceID] + "/hymns/" + tt.slug
 			if p.Page != 1 || p.HasNext || len(p.Results) == 0 || p.Results[0].URL != target {
 				t.Fatalf("wanted first result %s, got %+v", target, p)
 			}
@@ -205,15 +206,15 @@ func TestFixtureIndexAndRelevance(t *testing.T) {
 	}
 	// These all have the same words, but in different weighted fields.
 	for _, slug := range []string{"den-vuon", "gio-nau", "vet-nang"} {
-		if !slices.Contains(urls, meta.SourceOrigin+"/hymns/"+slug) {
+		if !slices.Contains(urls, meta.SourceOrigins[config.SyntheticSourceID]+"/hymns/"+slug) {
 			t.Errorf("ranking collision %s was not indexed: %v", slug, urls)
 		}
 	}
-	if len(urls) == 0 || urls[0] != meta.SourceOrigin+"/hymns/den-vuon" {
+	if len(urls) == 0 || urls[0] != meta.SourceOrigins[config.SyntheticSourceID]+"/hymns/den-vuon" {
 		t.Fatalf("title did not outrank the author and lyric matches: %v", urls)
 	}
 	p := searchPage(t, reader, search.Query{Text: "den vuon lam", Source: config.SyntheticSourceID, Category: "Đức Mẹ"})
-	if len(p.Results) != 1 || p.Results[0].URL != meta.SourceOrigin+"/hymns/gio-nau" {
+	if len(p.Results) != 1 || p.Results[0].URL != meta.SourceOrigins[config.SyntheticSourceID]+"/hymns/gio-nau" {
 		t.Fatalf("unexpected filtered results: %+v", p)
 	}
 
@@ -366,7 +367,7 @@ func TestSearchRejectsMissingOrUnusableSnapshots(t *testing.T) {
 		{"malformed-content-id", `UPDATE metadata SET value = 'pretend-hash' WHERE key = 'content_id'`},
 		{"invalid-build-time", `UPDATE metadata SET value = 'yesterday' WHERE key = 'built_at'`},
 		{"bad-counts", `UPDATE metadata SET value = '0' WHERE key = 'document_count'`},
-		{"bad-origin", `UPDATE metadata SET value = 'https://not-the-offline-corpus.test' WHERE key = 'source_origin'`},
+		{"bad-origin", `UPDATE metadata SET value = '{"synthetic":"https://not-the-offline-corpus.test"}' WHERE key = 'source_origins'`},
 		{"no-documents", `DELETE FROM documents`},
 		{"fts-missing", `DROP TABLE hymn_fts`},
 		{"fts-empty", `INSERT INTO hymn_fts (hymn_fts) VALUES ('delete-all')`},
@@ -411,11 +412,11 @@ func TestSnippetHighlightsAccentedLyrics(t *testing.T) {
 	build(t, src, out)
 	reader := openSearch(t, out)
 	meta := reader.Metadata()
-	origin, err := url.Parse(meta.SourceOrigin)
+	origin, err := url.Parse(meta.SourceOrigins[config.SyntheticSourceID])
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := meta.SourceOrigin + "/hymns/manh-trang"
+	target := meta.SourceOrigins[config.SyntheticSourceID] + "/hymns/manh-trang"
 
 	// Unaccented query matches accented lyrics; the snippet shows the accented display text.
 	r := resultByURL(t, reader, "vuon", target)
@@ -610,5 +611,248 @@ func TestPaginationAndActiveOnly(t *testing.T) {
 				t.Fatalf("unstable tie break, got ID %d, want %d", result.ID, want)
 			}
 		}
+	}
+}
+
+const (
+	textSourceID = "text-src"
+	textOrigin   = "https://text.example"
+	metaSourceID = "meta-src"
+	metaOrigin   = "https://meta.example"
+)
+
+// mixedSnapshot builds the synthetic fixture plus invented text-mode and
+// metadata-only web sources; 14, 2 and 1 documents respectively.
+func mixedSnapshot(t *testing.T) (string, index.Artifact) {
+	t.Helper()
+	src, _ := fixtureState(t)
+	store, err := state.Open(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []state.Source{
+		{ID: textSourceID, Origin: textOrigin, Enabled: true, ConfigHash: "text-config", LyricMode: config.LyricModeText},
+		{ID: metaSourceID, Origin: metaOrigin, Enabled: true, ConfigHash: "meta-config", LyricMode: config.LyricModeMetadataOnly},
+	} {
+		if err := store.UpsertSource(t.Context(), s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, h := range []state.Hymn{
+		{SourceID: textSourceID, URL: textOrigin + "/hymns/ban-ca-moi", Title: "Bản Ca Mới", OpeningLine: "Gió qua hiên nhỏ",
+			Lyrics: "Gió qua hiên nhỏ, rừng xanh gọi về", ParserVersion: "test-v1"},
+		{SourceID: textSourceID, URL: textOrigin + "/hymns/ban-ca-cu", Title: "Bản Ca Cũ", OpeningLine: "Sông dài lặng lẽ",
+			Lyrics: "Sông dài lặng lẽ, rừng khuya thức giấc", ParserVersion: "test-v1"},
+		{SourceID: metaSourceID, URL: metaOrigin + "/hymns/chi-tieu-de", Title: "Chỉ Tiêu Đề", OpeningLine: "Không được lưu",
+			Lyrics: "Lời không được lưu", ParserVersion: "test-v1"},
+	} {
+		if err := store.UpsertHymn(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "mixed.sqlite")
+	return out, build(t, src, out)
+}
+
+func TestMixedSourcesIndexWithPerSourceModes(t *testing.T) {
+	out, artifact := mixedSnapshot(t)
+	reader := openSearch(t, out)
+	meta := reader.Metadata()
+	if !reflect.DeepEqual(meta, artifact.Metadata) || meta.DocumentCount != 17 ||
+		!reflect.DeepEqual(meta.SourceCounts, map[string]int{config.SyntheticSourceID: 14, textSourceID: 2, metaSourceID: 1}) ||
+		len(meta.SourceOrigins) != 3 || meta.SourceOrigins[textSourceID] != textOrigin || meta.SourceOrigins[metaSourceID] != metaOrigin {
+		t.Fatalf("unexpected mixed metadata: %+v", meta)
+	}
+
+	r := resultByURL(t, reader, "rung", textOrigin+"/hymns/ban-ca-moi")
+	if got := matchedTexts(r.Snippet); !slices.Equal(got, []string{"rừng"}) || r.SourceID != textSourceID || r.Domain != "text.example" {
+		t.Fatalf("text-mode result: source %q domain %q matched %q", r.SourceID, r.Domain, got)
+	}
+
+	p := searchPage(t, reader, search.Query{Text: "ban ca", Source: textSourceID})
+	if len(p.Results) != 2 {
+		t.Fatalf("source filter returned %d results, want 2: %+v", len(p.Results), p)
+	}
+	for _, res := range p.Results {
+		if res.SourceID != textSourceID {
+			t.Errorf("source filter leaked %s result %s", res.SourceID, res.URL)
+		}
+	}
+
+	m := resultByURL(t, reader, "chi tieu de", metaOrigin+"/hymns/chi-tieu-de")
+	if len(m.Snippet) != 0 || m.Domain != "meta.example" {
+		t.Fatalf("metadata-only result: domain %q snippet %+v", m.Domain, m.Snippet)
+	}
+	for _, res := range searchPage(t, reader, search.Query{Text: "khong duoc luu"}).Results {
+		if res.SourceID == metaSourceID {
+			t.Errorf("metadata-only lyrics were indexed: %+v", res)
+		}
+	}
+}
+
+func TestTextModeSnippetAlignsWithUnusualText(t *testing.T) {
+	src, _ := fixtureState(t)
+	store, err := state.Open(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := textOrigin + "/hymns/unusual-text"
+	if err := store.UpsertSource(t.Context(), state.Source{ID: textSourceID, Origin: textOrigin, Enabled: true,
+		ConfigHash: "text-config", LyricMode: config.LyricModeText}); err != nil {
+		t.Fatal(err)
+	}
+	hymn := state.Hymn{
+		SourceID: textSourceID, URL: target, Title: "Bản Thử Lạ", ParserVersion: "test-v1",
+		Lyrics: "Khổ 2: 10-12 Mẹ trăng hong abcd x ́ y \x01 Đưć zebra",
+	}
+	if err := errors.Join(store.UpsertHymn(t.Context(), hymn), store.Close()); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "index.sqlite")
+	build(t, src, out)
+	reader := openSearch(t, out)
+
+	for _, tt := range []struct {
+		query string
+		want  []string
+	}{{"zebra", []string{"zebra"}}, {"cd", []string{"cd"}}, {"duc", []string{"Đưć"}}} {
+		r := resultByURL(t, reader, tt.query, target)
+		if got := matchedTexts(r.Snippet); !slices.Equal(got, tt.want) {
+			t.Errorf("query %q: matched parts %q, want %q; parts %+v", tt.query, got, tt.want, r.Snippet)
+		}
+		for _, p := range r.Snippet {
+			if strings.ContainsAny(p.Text, "\x01\x02") {
+				t.Errorf("query %q: snippet part leaked a marker: %q", tt.query, p.Text)
+			}
+		}
+	}
+}
+
+type handRow struct{ source, mode, origin, page, asset string }
+
+// handPopulatedState writes one source and one hymn per row straight to SQL,
+// bypassing the public write path, so the builder must recheck everything.
+func handPopulatedState(t *testing.T, rows ...handRow) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	src, out := filepath.Join(dir, "state.sqlite"), filepath.Join(dir, "index.sqlite")
+	store, err := state.Open(t.Context(), src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range rows {
+		assets := []state.Asset{}
+		if r.asset != "" {
+			assets = append(assets, state.Asset{URL: r.asset, Type: "score", Label: "Score"})
+		}
+		assetJSON, err := json.Marshal(assets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		updateSQLite(t, src, `INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode) VALUES (?, ?, 1, 'state-only', ?)`,
+			r.source, r.origin, cmp.Or(r.mode, string(config.LyricModeSynthetic)))
+		updateSQLite(t, src, `INSERT INTO urls (id, source_id, url, kind, discovered_at, next_fetch_at, status)
+			VALUES (?, ?, ?, 'hymn', 0, 0, 'active')`, 10+i, r.source, r.page)
+		updateSQLite(t, src, `INSERT INTO hymns (id, url_id, title, assets_json, content_hash, parser_version, extracted_at, updated_at)
+			VALUES (?, ?, 'Bản Thử', ?, 'not-trusted', 'fixture-v1', 0, 0)`, 20+i, 10+i, string(assetJSON))
+	}
+	return src, out
+}
+
+func TestBuilderChecksWebSourceModeAndOrigin(t *testing.T) {
+	const page = textOrigin + "/hymns/ban-ca"
+	const local = "https://local.invalid"
+	for _, tt := range []struct {
+		name  string
+		row   handRow
+		valid bool
+	}{
+		{"text mode on real HTTPS origin", handRow{textSourceID, "text", textOrigin, page, textOrigin + "/score.pdf"}, true},
+		{"web ID with .invalid origin", handRow{textSourceID, "text", "https://text.invalid", "https://text.invalid/hymn", ""}, false},
+		{"synthetic ID with text mode", handRow{config.SyntheticSourceID, "text", local, local + "/hymn", ""}, false},
+		{"web ID with synthetic mode", handRow{textSourceID, "synthetic", textOrigin, page, ""}, false},
+		{"web ID with http origin", handRow{textSourceID, "text", "http://text.example", "http://text.example/hymn", ""}, false},
+		{"text page on another origin", handRow{textSourceID, "text", textOrigin, "https://other.example/hymn", ""}, false},
+		{"text asset on another origin", handRow{textSourceID, "text", textOrigin, page, "https://other.example/a.pdf"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			src, out := handPopulatedState(t, tt.row)
+			_, err := index.Build(t.Context(), src, out)
+			if tt.valid {
+				if err != nil {
+					t.Fatalf("valid web source rejected: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("published an index with invalid source mode or origin")
+			}
+			requireMissing(t, out)
+		})
+	}
+}
+
+func TestBuilderRejectsWebSourcesSharingOrigin(t *testing.T) {
+	src, out := handPopulatedState(t,
+		handRow{textSourceID, "text", textOrigin, textOrigin + "/hymns/a", ""},
+		handRow{metaSourceID, "metadata-only", textOrigin, textOrigin + "/hymns/b", ""})
+	if _, err := index.Build(t.Context(), src, out); err == nil {
+		t.Fatal("built an index where two sources share an origin")
+	}
+	requireMissing(t, out)
+}
+
+func TestSearchRejectsTamperedMixedSnapshot(t *testing.T) {
+	good, artifact := mixedSnapshot(t)
+	original := fileBytes(t, good)
+	origins := artifact.Metadata.SourceOrigins
+	missing, err := json.Marshal(map[string]string{config.SyntheticSourceID: origins[config.SyntheticSourceID], textSourceID: textOrigin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badOrigin, err := json.Marshal(map[string]string{
+		config.SyntheticSourceID: origins[config.SyntheticSourceID], textSourceID: "https://text.invalid", metaSourceID: metaOrigin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, stmt string
+		args       []any
+	}{
+		{"origins-missing-source", `UPDATE metadata SET value = ? WHERE key = 'source_origins'`, []any{string(missing)}},
+		{"origins-invalid-web-origin", `UPDATE metadata SET value = ? WHERE key = 'source_origins'`, []any{string(badOrigin)}},
+		{"counts-sum-mismatch", `UPDATE metadata SET value = '18' WHERE key = 'document_count'`, nil},
+		{"cross-source-url", `UPDATE documents SET url = ? WHERE url = ?`, []any{metaOrigin + "/hymns/stolen", textOrigin + "/hymns/ban-ca-cu"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "tampered.sqlite")
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			updateSQLite(t, path, tt.stmt, tt.args...)
+			reader, err := search.Open(t.Context(), path)
+			if err == nil {
+				defer reader.Close()
+				_, err = reader.Search(t.Context(), search.Query{Text: "ban ca"})
+			}
+			if err == nil {
+				t.Fatal("served a tampered mixed snapshot")
+			}
+		})
+	}
+}
+
+func TestMetadataReturnsIndependentSourceOrigins(t *testing.T) {
+	out, _ := mixedSnapshot(t)
+	reader := openSearch(t, out)
+	reader.Metadata().SourceOrigins[textSourceID] = "https://evil.example"
+	if got := reader.Metadata().SourceOrigins[textSourceID]; got != textOrigin {
+		t.Fatalf("Metadata allowed modification of source origins: %q", got)
 	}
 }

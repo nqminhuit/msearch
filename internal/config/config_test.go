@@ -225,7 +225,6 @@ func TestLoadRejectsInvalidWebSources(t *testing.T) {
 		{"origin trailing dot", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://dieuca.net."`)},
 
 		{"lyric_mode synthetic", editWeb(t, `"lyric_mode":"metadata-only"`, `"lyric_mode":"synthetic"`)},
-		{"lyric_mode text", editWeb(t, `"lyric_mode":"metadata-only"`, `"lyric_mode":"text"`)},
 		{"lyric_mode missing", editWeb(t, `"lyric_mode":"metadata-only",`, ``)},
 
 		{"user_agent missing", editWeb(t, wUserAgent+",", ``)},
@@ -417,4 +416,70 @@ func TestLoadOrigins(t *testing.T) {
 
 func withSources(sources string) string {
 	return `{"sources":[` + sources + `]}`
+}
+
+func TestLoadWebSourceTextMode(t *testing.T) {
+	input := withSources(strings.NewReplacer(
+		`"id":"dieuca"`, `"id":"text-src"`, `"lyric_mode":"metadata-only"`, `"lyric_mode":"text"`,
+		"dieuca.net", "text.example").Replace(webSource))
+	cfg, err := config.Load(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Sources) != 1 || cfg.Sources[0].ID != "text-src" || cfg.Sources[0].LyricMode != config.LyricModeText {
+		t.Fatalf("sources = %+v; want one text-mode web source", cfg.Sources)
+	}
+}
+
+func TestLoadRejectsModeOutsideMatrix(t *testing.T) {
+	for _, tc := range []struct{ name, input string }{
+		{"synthetic ID with text", withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"text"`, 1))},
+		{"web ID with synthetic", editWeb(t, `"lyric_mode":"metadata-only"`, `"lyric_mode":"synthetic"`)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(strings.NewReader(tc.input))
+			if err == nil || cfg.Sources != nil {
+				t.Fatalf("Load(%q) = %+v, %v; want zero config and error", tc.input, cfg, err)
+			}
+		})
+	}
+}
+
+func TestAllowsMode(t *testing.T) {
+	for _, id := range []string{config.SyntheticSourceID, "text-src"} {
+		for _, tc := range []struct {
+			mode config.LyricMode
+			want bool
+		}{
+			{config.LyricModeSynthetic, id == config.SyntheticSourceID},
+			{config.LyricModeMetadataOnly, true},
+			{config.LyricModeText, id != config.SyntheticSourceID},
+			{"", false},
+			{"bogus", false},
+		} {
+			if got := config.AllowsMode(id, tc.mode); got != tc.want {
+				t.Errorf("AllowsMode(%q, %q) = %t, want %t", id, tc.mode, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestValidSourceOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		id, origin string
+		want       bool
+	}{
+		{config.SyntheticSourceID, "https://a.invalid", true},
+		{config.SyntheticSourceID, "https://a.example", false},
+		{"text-src", "https://text.example", true},
+		{"text-src", "https://a.invalid", false},
+		{"text-src", "http://text.example", false},
+		{"text-src", "https://text.example:8443", false},
+		{"text-src", "https://text.example/", false},
+		{"Bad_ID", "https://text.example", false},
+	} {
+		if got := config.ValidSourceOrigin(tc.id, tc.origin); got != tc.want {
+			t.Errorf("ValidSourceOrigin(%q, %q) = %t, want %t", tc.id, tc.origin, got, tc.want)
+		}
+	}
 }

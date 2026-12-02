@@ -1,4 +1,4 @@
-// hymnserve serves an immutable synthetic hymn index on loopback only.
+// hymnserve serves an immutable hymn index on loopback only.
 package main
 
 import (
@@ -73,7 +73,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 		return fmt.Errorf("listen on loopback: %w", err)
 	}
 	defer listener.Close()
-	logger.Info("serving synthetic hymn search", "address", listener.Addr().String(), "ready", idx != nil)
+	logger.Info("serving hymn search", "address", listener.Addr().String(), "ready", idx != nil)
 	return serve(ctx, newServer(web.New(idx)), listener)
 }
 

@@ -12,8 +12,11 @@ var lyricMode string
 //go:embed 0003_request_budgets.sql
 var requestBudgets string
 
+//go:embed 0004_text_lyric_mode.sql
+var textLyricMode string
+
 // Scripts returns the migrations in user_version order, starting at version 1.
 // Add new versions at the end; never edit a migration that has shipped.
 func Scripts() []string {
-	return []string{initial, lyricMode, requestBudgets}
+	return []string{initial, lyricMode, requestBudgets, textLyricMode}
 }

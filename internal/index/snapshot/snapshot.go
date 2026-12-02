@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -23,7 +22,7 @@ import (
 )
 
 // SchemaVersion identifies the tables, fields, and FTS settings of a snapshot.
-const SchemaVersion = 2
+const SchemaVersion = 3
 
 // Metadata describes a validated snapshot. ContentID identifies the searchable
 // data and format, not the bytes of the SQLite file or when it was built.
@@ -35,12 +34,16 @@ type Metadata struct {
 	ContentID            string
 	DocumentCount        int
 	SourceCounts         map[string]int
-	SourceOrigin         string
+	SourceOrigins        map[string]string // source ID to origin, for every source with a document
 }
 
 // Fields encodes the metadata values for storage.
 func (m Metadata) Fields() (map[string]string, error) {
 	counts, err := json.Marshal(m.SourceCounts)
+	if err != nil {
+		return nil, err
+	}
+	origins, err := json.Marshal(m.SourceOrigins)
 	if err != nil {
 		return nil, err
 	}
@@ -52,7 +55,7 @@ func (m Metadata) Fields() (map[string]string, error) {
 		"content_id":            m.ContentID,
 		"document_count":        strconv.Itoa(m.DocumentCount),
 		"source_counts":         string(counts),
-		"source_origin":         m.SourceOrigin,
+		"source_origins":        string(origins),
 	}, nil
 }
 
@@ -68,7 +71,7 @@ func ReadMetadata(ctx context.Context, db *sql.DB) (Metadata, error) {
 	}
 	rows, err := db.QueryContext(ctx, `SELECT key, value FROM metadata WHERE key IN (
 		'schema_version', 'normalization_version', 'builder_version', 'built_at', 'content_id',
-		'document_count', 'source_counts', 'source_origin')`)
+		'document_count', 'source_counts', 'source_origins')`)
 	if err != nil {
 		return Metadata{}, fmt.Errorf("read metadata: %w", err)
 	}
@@ -106,15 +109,35 @@ func ReadMetadata(ctx context.Context, db *sql.DB) (Metadata, error) {
 		return Metadata{}, errors.New("invalid document count metadata")
 	}
 	var counts map[string]int
-	if err := json.Unmarshal([]byte(fields["source_counts"]), &counts); err != nil ||
-		len(counts) != 1 || counts[config.SyntheticSourceID] != count || !SyntheticOrigin(fields["source_origin"]) {
+	var origins map[string]string
+	if json.Unmarshal([]byte(fields["source_counts"]), &counts) != nil ||
+		json.Unmarshal([]byte(fields["source_origins"]), &origins) != nil || !validSources(counts, origins, count) {
 		return Metadata{}, errors.New("invalid source metadata")
 	}
 	return Metadata{
 		SchemaVersion: version, NormalizationVersion: normalize.Version, BuilderVersion: fields["builder_version"],
 		BuiltAt: builtAt.UTC(), ContentID: contentID, DocumentCount: count, SourceCounts: counts,
-		SourceOrigin: fields["source_origin"],
+		SourceOrigins: origins,
 	}, nil
+}
+
+// validSources checks that counts and origins describe the same non-empty set of
+// sources, with positive counts summing to total and distinct, legal origins.
+func validSources(counts map[string]int, origins map[string]string, total int) bool {
+	if len(counts) == 0 || len(counts) != len(origins) {
+		return false
+	}
+	sum := 0
+	seen := map[string]bool{}
+	for id, n := range counts {
+		origin, ok := origins[id]
+		if !ok || n <= 0 || !config.ValidSourceOrigin(id, origin) || seen[origin] {
+			return false
+		}
+		seen[origin] = true
+		sum += n
+	}
+	return sum == total
 }
 
 // FileURI treats path as a local filename, never as a SQLite URI or DSN.
@@ -132,13 +155,6 @@ func FileURI(path, options string) (string, error) {
 		p = "/" + p // Local Windows drive path.
 	}
 	return (&url.URL{Scheme: "file", Path: p, RawQuery: options}).String(), nil
-}
-
-var originPattern = regexp.MustCompile(`^https://(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+invalid$`)
-
-// SyntheticOrigin enforces the same origin policy as the offline config.
-func SyntheticOrigin(origin string) bool {
-	return len(origin) <= len("https://")+253 && originPattern.MatchString(origin)
 }
 
 // SameOriginLink requires an absolute display link on an already validated

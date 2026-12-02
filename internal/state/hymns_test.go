@@ -117,7 +117,7 @@ func TestMetadataOnlyStripsBeforeValidationAndHash(t *testing.T) {
 }
 
 func TestSourceLyricModeIsImmutable(t *testing.T) {
-	for _, mode := range []config.LyricMode{config.LyricModeSynthetic, config.LyricModeMetadataOnly} {
+	for _, mode := range []config.LyricMode{config.LyricModeSynthetic, config.LyricModeMetadataOnly, config.LyricModeText} {
 		t.Run(string(mode), func(t *testing.T) {
 			ctx := t.Context()
 			s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
@@ -303,5 +303,25 @@ func assertHymnEqual(t *testing.T, got, want ActiveHymn) {
 	t.Helper()
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got hymn %+v, want %+v", got, want)
+	}
+}
+
+func TestTextModeKeepsLyricsAndAssets(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	src := Source{ID: "text-src", Origin: "https://text.example", Enabled: true, ConfigHash: "text-config", LyricMode: config.LyricModeText}
+	addSource(t, s, src)
+	h := Hymn{
+		SourceID: src.ID, URL: src.Origin + "/hymns/text-one", Title: "Bản Văn Thử", AlternateTitles: "Bản thử",
+		Composer: "Cường", Lyricist: "Dũng", OpeningLine: "Gió qua hiên nhỏ",
+		Lyrics: "Gió qua hiên nhỏ\nRừng xanh gọi về", Categories: []string{"Thử nghiệm"},
+		Assets:   []Asset{{URL: src.Origin + "/score.pdf", Type: "pdf", Label: "Bản nhạc"}},
+		Language: "vi", ParserVersion: "test-v1",
+	}
+	if err := s.UpsertHymn(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	row := oneHymn(t, s)
+	if row.LyricMode != config.LyricModeText || row.Origin != src.Origin || !reflect.DeepEqual(row.Hymn, h) {
+		t.Fatalf("text-mode round trip returned %+v", row)
 	}
 }

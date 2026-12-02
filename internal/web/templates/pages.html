@@ -68,14 +68,13 @@
 {{define "about" -}}
 {{template "header"}}
 <h1>Giới thiệu</h1>
-<p>Đây là bản thử nghiệm ngoại tuyến. Bài hát, tên tác giả, trang nguồn và tài liệu đều do dự án tạo ra để thử nghiệm, không phải dữ liệu từ một trang web thật.</p>
-<p>Mỗi kết quả liên kết tới trang nguồn; địa chỉ tài liệu chỉ hiển thị dưới dạng văn bản. Không có thông tin ghi công nguồn thật hoặc địa chỉ liên hệ/gỡ bỏ cho bản thử nghiệm này.</p>
+<p>Đây là chỉ mục cục bộ, chỉ dùng cá nhân. Mỗi kết quả gồm tiêu đề, đoạn trích ngắn và liên kết tới trang nguồn; địa chỉ tài liệu chỉ hiển thị dưới dạng văn bản.</p>
 {{if .Ready}}
 <h2>Chỉ mục đang dùng</h2>
 <dl>
   <dt>Thời điểm tạo (UTC)</dt><dd><time datetime="{{.BuiltAt}}">{{.BuiltAt}}</time></dd>
   <dt>Số bài</dt><dd>{{.Meta.DocumentCount}}</dd>
-  <dt>Nguồn hư cấu</dt><dd class="address">{{.Meta.SourceOrigin}}</dd>
+  <dt>Nguồn</dt>{{range .Sources}}<dd class="address">{{.ID}}: {{.Origin}} ({{.Count}} bài)</dd>{{end}}
   <dt>Mã nội dung</dt><dd class="address">{{.Meta.ContentID}}</dd>
 </dl>
 <p>Thời điểm trên là lúc tạo chỉ mục cục bộ, không phải thời điểm cập nhật của nguồn.</p>

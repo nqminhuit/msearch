@@ -1,4 +1,4 @@
-// hymnindex builds an immutable local search snapshot from synthetic state.
+// hymnindex builds an immutable local search snapshot from crawler state.
 package main
 
 import (
@@ -31,7 +31,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	outPath := flags.String("out", "", "new local search SQLite filename (required)")
 	flags.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: hymnindex -state PATH -out PATH")
-		fmt.Fprintln(stderr, "Builds a synthetic search snapshot without replacing an existing file.")
+		fmt.Fprintln(stderr, "Builds a search snapshot without replacing an existing file.")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
