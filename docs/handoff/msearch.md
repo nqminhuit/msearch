@@ -11,9 +11,9 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T2 | Source config v2; owns the selector grammar (`config.Selector`) | merged (67f86b6) | [#3](https://github.com/nqminhuit/msearch/pull/3) | – | done |
 | T3 | Discovery parsers with no network access | merged (438f977) | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | done |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | ready for review, 2 review rounds passed, CI green on c7b67ca | [#6](https://github.com/nqminhuit/msearch/pull/6) | merge denied by T10 session permission check | minh confirms merge in T10 pane or merges #6 |
-| T4 | Generic extractor | ready for review, 2 review rounds passed, CI green on b0537e2 | [#5](https://github.com/nqminhuit/msearch/pull/5) | merge denied by T4 session permission check | minh confirms merge in T4 pane or merges #5 |
+| T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
 | T8 | SearXNG-compatible `/search` returning JSON | waiting on T10 | – | T10 merged (T6 merged) | start when T10 merges |
-| T5a | `hymncrawl` live crawl loop, resume, caps | waiting on T4, T10 | – | T4, T10 merged (T1, T2, T3 merged) | start when all merge |
+| T5a | `hymncrawl` live crawl loop, resume, caps | waiting on T10 | – | T10 merged (T1–T4 merged) | start when all merge |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on T8 PR | – | T8 has a PR; SearXNG podman network and alias from minh | ask minh for the network and alias |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
