@@ -155,3 +155,26 @@ func TestImporterOnlyAcceptsLocalSyntheticFixtures(t *testing.T) {
 		}
 	}
 }
+
+const webSourceJSON = `{"id":"dieuca","origin":"https://dieuca.net","lyric_mode":"metadata-only","user_agent":"msearch/0.1 (+local)","seeds":["https://dieuca.net/"],"sitemaps":"robots","pages":"^/nhac/\\d+-"}`
+
+func TestFixtureModeNeedsSingleSyntheticSource(t *testing.T) {
+	ctx := t.Context()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	const syntheticJSON = `{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"synthetic"}`
+	dir := t.TempDir()
+	twoSources := filepath.Join(dir, "two.json")
+	oneWeb := filepath.Join(dir, "web.json")
+	if err := os.WriteFile(twoSources, []byte(`{"sources":[`+syntheticJSON+`,`+webSourceJSON+`]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oneWeb, []byte(`{"sources":[`+webSourceJSON+`]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, cfgPath := range []string{twoSources, oneWeb} {
+		args := []string{"-config", cfgPath, "-fixtures", validFixtures, "-state", filepath.Join(dir, "state.sqlite")}
+		if err := run(ctx, args, io.Discard, logger); err == nil || !strings.Contains(err.Error(), "fixture mode needs exactly one synthetic source") {
+			t.Fatalf("run(%s) error = %v; want fixture-mode guard", cfgPath, err)
+		}
+	}
+}

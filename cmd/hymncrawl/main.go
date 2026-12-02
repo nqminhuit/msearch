@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"strings"
 
+	"msearch/internal/config"
 	"msearch/internal/sources"
 	"msearch/internal/state"
 )
@@ -58,6 +59,9 @@ func run(ctx context.Context, args []string, flagOutput io.Writer, logger *slog.
 	cfg, err := sources.LoadConfig(*configPath)
 	if err != nil {
 		return err
+	}
+	if len(cfg.Sources) != 1 || cfg.Sources[0].ID != config.SyntheticSourceID {
+		return errors.New("fixture mode needs exactly one synthetic source")
 	}
 	src := cfg.Sources[0]
 	hymns, err := sources.LoadFixtures(ctx, src, *fixtureDir)

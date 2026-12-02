@@ -1,7 +1,11 @@
 package config_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -10,11 +14,24 @@ import (
 
 const syntheticSource = `{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"synthetic"}`
 
+const (
+	wUserAgent = `"user_agent":"msearch/0.1 (+local)"`
+	wSeeds     = `"seeds":["https://dieuca.net/","https://dieuca.net/search/label/x?max-results=20"]`
+	wSitemaps  = `"sitemaps":"robots"`
+	wFollow    = `"follow":"^/theloai/"`
+	wPages     = `"pages":"^/nhac/\\d+-"`
+	wContent   = `"content":["#post-body",".entry-content","article"]`
+	wExclude   = `"exclude":[".share","nav"]`
+)
+
+const webSource = `{"id":"dieuca","origin":"https://dieuca.net","lyric_mode":"metadata-only",` +
+	wUserAgent + "," + wSeeds + "," + wSitemaps + "," + wFollow + "," + wPages + "," + wContent + "," + wExclude + "}"
+
 func TestLoadMetadataOnly(t *testing.T) {
 	input := withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"metadata-only"`, 1))
 	cfg, err := config.Load(strings.NewReader(input))
 	want := config.Source{ID: config.SyntheticSourceID, Origin: "https://synthetic.invalid", LyricMode: config.LyricModeMetadataOnly}
-	if err != nil || len(cfg.Sources) != 1 || cfg.Sources[0] != want {
+	if err != nil || len(cfg.Sources) != 1 || !reflect.DeepEqual(cfg.Sources[0], want) {
 		t.Fatalf("Load = %+v, %v; want [%+v]", cfg, err, want)
 	}
 }
@@ -30,7 +47,7 @@ func TestLoadExample(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := config.Source{ID: config.SyntheticSourceID, Origin: "https://synthetic.invalid", LyricMode: config.LyricModeSynthetic}
-	if len(cfg.Sources) != 1 || cfg.Sources[0] != want {
+	if len(cfg.Sources) != 1 || !reflect.DeepEqual(cfg.Sources[0], want) {
 		t.Fatalf("sources = %+v, want [%+v]", cfg.Sources, want)
 	}
 }
@@ -38,40 +55,323 @@ func TestLoadExample(t *testing.T) {
 func TestLoadRejectsInvalidConfigs(t *testing.T) {
 	valid := withSources(syntheticSource)
 	cases := map[string]string{
-		"empty input":           "",
-		"null root":             `null`,
-		"non-object root":       `[]`,
-		"unknown root field":    `{"sources":[` + syntheticSource + `],"extra":true}`,
-		"case alias root field": `{"Sources":[` + syntheticSource + `]}`,
-		"duplicate root field":  `{"sources":[],"sources":[` + syntheticSource + `]}`,
-		"missing sources":       `{}`,
-		"null sources":          `{"sources":null}`,
-		"wrong sources type":    `{"sources":{}}`,
-		"empty sources":         withSources(""),
-		"multiple sources":      withSources(syntheticSource + `,` + syntheticSource),
-		"null source":           withSources(`null`),
-		"unknown source field":  withSources(strings.Replace(syntheticSource, `{`, `{"extra":true,`, 1)),
-		"case alias ID":         withSources(strings.Replace(syntheticSource, `"id"`, `"ID"`, 1)),
-		"duplicate origin":      withSources(strings.Replace(syntheticSource, `{`, `{"origin":"https://example.com",`, 1)),
-		"non-synthetic ID":      withSources(strings.Replace(syntheticSource, `"id":"synthetic"`, `"id":"other"`, 1)),
-		"missing mode":          withSources(strings.Replace(syntheticSource, `,"lyric_mode":"synthetic"`, ``, 1)),
-		"wrong mode type":       withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":true`, 1)),
-		"unknown mode":          withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"live"`, 1)),
-		"null mode":             withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":null`, 1)),
-		"empty mode":            withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":""`, 1)),
-		"mode case alias":       withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"Metadata-only"`, 1)),
-		"duplicate mode":        withSources(strings.Replace(syntheticSource, `{`, `{"lyric_mode":"metadata-only",`, 1)),
-		"metadata-only real ID": withSources(`{"id":"live","origin":"https://synthetic.invalid","lyric_mode":"metadata-only"}`),
-		"trailing value":        valid + ` {}`,
-		"trailing garbage":      valid + `!`,
-		"trailing delimiter":    valid + `,`,
-		"truncated object":      strings.TrimSuffix(valid, "}"),
+		"empty input":                     "",
+		"null root":                       `null`,
+		"non-object root":                 `[]`,
+		"unknown root field":              `{"sources":[` + syntheticSource + `],"extra":true}`,
+		"case alias root field":           `{"Sources":[` + syntheticSource + `]}`,
+		"duplicate root field":            `{"sources":[],"sources":[` + syntheticSource + `]}`,
+		"missing sources":                 `{}`,
+		"null sources":                    `{"sources":null}`,
+		"wrong sources type":              `{"sources":{}}`,
+		"empty sources":                   withSources(""),
+		"null source":                     withSources(`null`),
+		"unknown source field":            withSources(strings.Replace(syntheticSource, `{`, `{"extra":true,`, 1)),
+		"case alias ID":                   withSources(strings.Replace(syntheticSource, `"id"`, `"ID"`, 1)),
+		"duplicate origin":                withSources(strings.Replace(syntheticSource, `{`, `{"origin":"https://example.com",`, 1)),
+		"non-synthetic ID":                withSources(strings.Replace(syntheticSource, `"id":"synthetic"`, `"id":"other"`, 1)),
+		"missing mode":                    withSources(strings.Replace(syntheticSource, `,"lyric_mode":"synthetic"`, ``, 1)),
+		"wrong mode type":                 withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":true`, 1)),
+		"unknown mode":                    withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"live"`, 1)),
+		"null mode":                       withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":null`, 1)),
+		"empty mode":                      withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":""`, 1)),
+		"mode case alias":                 withSources(strings.Replace(syntheticSource, `"lyric_mode":"synthetic"`, `"lyric_mode":"Metadata-only"`, 1)),
+		"duplicate mode":                  withSources(strings.Replace(syntheticSource, `{`, `{"lyric_mode":"metadata-only",`, 1)),
+		"metadata-only real ID":           withSources(`{"id":"live","origin":"https://synthetic.invalid","lyric_mode":"metadata-only"}`),
+		"duplicate id":                    withSources(webSource + `,` + strings.ReplaceAll(webSource, "https://dieuca.net", "https://other.example.com")),
+		"duplicate origin across sources": withSources(webSource + `,` + strings.Replace(webSource, `"id":"dieuca"`, `"id":"dieuca2"`, 1)),
+		"duplicate synthetic":             withSources(syntheticSource + `,` + syntheticSource),
+		"trailing value":                  valid + ` {}`,
+		"trailing garbage":                valid + `!`,
+		"trailing delimiter":              valid + `,`,
+		"truncated object":                strings.TrimSuffix(valid, "}"),
 	}
 	for name, input := range cases {
 		t.Run(name, func(t *testing.T) {
 			cfg, err := config.Load(strings.NewReader(input))
 			if err == nil || cfg.Sources != nil {
 				t.Fatalf("Load(%q) = %+v, %v; want zero config and error", input, cfg, err)
+			}
+		})
+	}
+}
+
+func TestLoadMultipleSources(t *testing.T) {
+	cfg, err := config.Load(strings.NewReader(withSources(syntheticSource + `,` + webSource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := config.Source{ID: config.SyntheticSourceID, Origin: "https://synthetic.invalid", LyricMode: config.LyricModeSynthetic}
+	if len(cfg.Sources) != 2 || !reflect.DeepEqual(cfg.Sources[0], want) || cfg.Sources[1].ID != "dieuca" {
+		t.Fatalf("sources = %+v; want synthetic then dieuca", cfg.Sources)
+	}
+}
+
+func TestLoadWebSource(t *testing.T) {
+	cfg, err := config.Load(strings.NewReader(withSources(webSource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Sources) != 1 {
+		t.Fatalf("sources = %+v; want one", cfg.Sources)
+	}
+	src := cfg.Sources[0]
+	if src.ID != "dieuca" || src.Origin != "https://dieuca.net" || src.LyricMode != config.LyricModeMetadataOnly {
+		t.Fatalf("identity = %+v", src)
+	}
+	if src.UserAgent != "msearch/0.1 (+local)" {
+		t.Fatalf("user agent = %q", src.UserAgent)
+	}
+	if want := []string{"https://dieuca.net/", "https://dieuca.net/search/label/x?max-results=20"}; !reflect.DeepEqual(src.Seeds, want) {
+		t.Fatalf("seeds = %q; want %q", src.Seeds, want)
+	}
+	if src.Sitemaps != config.SitemapsRobots {
+		t.Fatalf("sitemaps = %q", src.Sitemaps)
+	}
+	if src.Follow == nil || src.Follow.String() != "^/theloai/" {
+		t.Fatalf("follow = %v", src.Follow)
+	}
+	if src.Pages == nil || src.Pages.String() != `^/nhac/\d+-` {
+		t.Fatalf("pages = %v", src.Pages)
+	}
+	if !src.Pages.MatchString("/nhac/12-ave-maria") || src.Pages.MatchString("/theloai/x?p=2") {
+		t.Fatal("pages pattern does not select only hymn pages")
+	}
+	if !src.Follow.MatchString("/theloai/x?p=2") {
+		t.Fatal("follow pattern does not select listing pages")
+	}
+	wantContent := []config.Selector{{Kind: config.SelectID, Name: "post-body"}, {Kind: config.SelectClass, Name: "entry-content"}, {Kind: config.SelectTag, Name: "article"}}
+	if !reflect.DeepEqual(src.Content, wantContent) {
+		t.Fatalf("content = %+v; want %+v", src.Content, wantContent)
+	}
+	wantExclude := []config.Selector{{Kind: config.SelectClass, Name: "share"}, {Kind: config.SelectTag, Name: "nav"}}
+	if !reflect.DeepEqual(src.Exclude, wantExclude) {
+		t.Fatalf("exclude = %+v; want %+v", src.Exclude, wantExclude)
+	}
+}
+
+// editWeb applies old/new pairs to webSource; each old text must be present.
+func editWeb(t *testing.T, pairs ...string) string {
+	t.Helper()
+	s := webSource
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if !strings.Contains(s, pairs[i]) {
+			t.Fatalf("webSource lacks %q", pairs[i])
+		}
+		s = strings.Replace(s, pairs[i], pairs[i+1], 1)
+	}
+	return s
+}
+
+// numbered joins n formatted items, each formatted with its index.
+func numbered(format string, n int) string {
+	items := make([]string, n)
+	for i := range items {
+		items[i] = fmt.Sprintf(format, i)
+	}
+	return strings.Join(items, ",")
+}
+
+func TestLoadWebSourceOptionalFields(t *testing.T) {
+	cases := []struct {
+		name   string
+		input  string
+		checks func(t *testing.T, src config.Source)
+	}{
+		{"no follow", editWeb(t, ","+wFollow, ""), func(t *testing.T, src config.Source) {
+			if src.Follow != nil {
+				t.Fatalf("follow = %v; want nil", src.Follow)
+			}
+		}},
+		{"no seeds", editWeb(t, wSeeds+",", ""), nil},
+		{"no sitemaps", editWeb(t, wSitemaps+",", ""), nil},
+		{"no content", editWeb(t, ","+wContent, ""), nil},
+		{"no exclude", editWeb(t, ","+wExclude, ""), nil},
+		{"no content or exclude", editWeb(t, ","+wContent, "", ","+wExclude, ""), nil},
+		{"www origin with matching seed", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://www.dieuca.net"`, wSeeds, `"seeds":["https://www.dieuca.net/"]`), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(strings.NewReader(withSources(tc.input)))
+			if err != nil {
+				t.Fatalf("Load(%q) error = %v", tc.input, err)
+			}
+			if tc.checks != nil {
+				tc.checks(t, cfg.Sources[0])
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidWebSources(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"id uppercase", editWeb(t, `"id":"dieuca"`, `"id":"Dieuca"`)},
+		{"id leading digit", editWeb(t, `"id":"dieuca"`, `"id":"1dieuca"`)},
+		{"id underscore", editWeb(t, `"id":"dieuca"`, `"id":"die_uca"`)},
+		{"id empty", editWeb(t, `"id":"dieuca"`, `"id":""`)},
+		{"id too long", editWeb(t, `"id":"dieuca"`, `"id":"a`+strings.Repeat("b", 33)+`"`)},
+
+		{"origin IP literal", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://127.0.0.1"`)},
+		{"origin single label", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://dieuca"`)},
+		{"origin invalid TLD", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://dieuca.invalid"`)},
+		{"origin with port", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://dieuca.net:443"`)},
+		{"origin with path", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://dieuca.net/"`)},
+		{"origin uppercase", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://Dieuca.net"`)},
+		{"origin http", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"http://dieuca.net"`)},
+		{"origin userinfo", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://u@dieuca.net"`)},
+		{"origin trailing dot", editWeb(t, `"origin":"https://dieuca.net"`, `"origin":"https://dieuca.net."`)},
+
+		{"lyric_mode synthetic", editWeb(t, `"lyric_mode":"metadata-only"`, `"lyric_mode":"synthetic"`)},
+		{"lyric_mode text", editWeb(t, `"lyric_mode":"metadata-only"`, `"lyric_mode":"text"`)},
+		{"lyric_mode missing", editWeb(t, `"lyric_mode":"metadata-only",`, ``)},
+
+		{"user_agent missing", editWeb(t, wUserAgent+",", ``)},
+		{"user_agent empty", editWeb(t, wUserAgent, `"user_agent":""`)},
+		{"user_agent leading space", editWeb(t, wUserAgent, `"user_agent":" msearch/0.1"`)},
+		{"user_agent trailing space", editWeb(t, wUserAgent, `"user_agent":"msearch/0.1 "`)},
+		{"user_agent non-ASCII", editWeb(t, wUserAgent, `"user_agent":"msëarch/0.1"`)},
+		{"user_agent control character", editWeb(t, wUserAgent, `"user_agent":"msearch/0.1\u0007"`)},
+		{"user_agent digit in token", editWeb(t, wUserAgent, `"user_agent":"ms4/0.1"`)},
+		{"user_agent empty token", editWeb(t, wUserAgent, `"user_agent":"/0.1"`)},
+		{"user_agent too long", editWeb(t, wUserAgent, `"user_agent":"msearch/`+strings.Repeat("a", 505)+`"`)},
+		{"user_agent number", editWeb(t, wUserAgent, `"user_agent":1`)},
+
+		{"seeds other host", editWeb(t, wSeeds, `"seeds":["https://other.net/"]`)},
+		{"seeds http scheme", editWeb(t, wSeeds, `"seeds":["http://dieuca.net/"]`)},
+		{"seeds fragment", editWeb(t, wSeeds, `"seeds":["https://dieuca.net/#x"]`)},
+		{"seeds empty path", editWeb(t, wSeeds, `"seeds":["https://dieuca.net"]`)},
+		{"seeds port", editWeb(t, wSeeds, `"seeds":["https://dieuca.net:443/"]`)},
+		{"seeds userinfo", editWeb(t, wSeeds, `"seeds":["https://u@dieuca.net/"]`)},
+		{"seeds space", editWeb(t, wSeeds, `"seeds":["https://dieuca.net/a b"]`)},
+		{"seeds backslash", editWeb(t, wSeeds, `"seeds":["https://dieuca.net/a\\b"]`)},
+		{"seeds uppercase host", editWeb(t, wSeeds, `"seeds":["https://DIEUCA.net/"]`)},
+		{"seeds relative", editWeb(t, wSeeds, `"seeds":["/relative"]`)},
+		{"seeds duplicate", editWeb(t, wSeeds, `"seeds":["https://dieuca.net/","https://dieuca.net/"]`)},
+		{"seeds over limit", editWeb(t, wSeeds, `"seeds":[`+numbered(`"https://dieuca.net/p%d"`, 65)+`]`)},
+		{"seeds wrong type", editWeb(t, wSeeds, `"seeds":"x"`)},
+
+		{"sitemaps unknown", editWeb(t, wSitemaps, `"sitemaps":"sitemap.xml"`)},
+		{"sitemaps empty without seeds", editWeb(t, wSeeds+",", ``, wSitemaps, `"sitemaps":""`)},
+		{"neither seeds nor sitemaps", editWeb(t, wSeeds+",", ``, wSitemaps+",", ``)},
+
+		{"pages missing", editWeb(t, wPages+",", ``)},
+		{"pages invalid regexp", editWeb(t, wPages, `"pages":"("`)},
+		{"pages empty", editWeb(t, wPages, `"pages":""`)},
+		{"pages too long", editWeb(t, wPages, `"pages":"/`+strings.Repeat("a", 512)+`"`)},
+		{"pages number", editWeb(t, wPages, `"pages":1`)},
+
+		{"follow invalid regexp", editWeb(t, wFollow, `"follow":"["`)},
+		{"follow empty", editWeb(t, wFollow, `"follow":""`)},
+
+		{"exclude uppercase tag", editWeb(t, wExclude, `"exclude":["H1"]`)},
+		{"content class with tag", editWeb(t, wContent, `"content":["h1.entry-title"]`)},
+		{"content duplicate", editWeb(t, wContent, `"content":["#post-body","#post-body"]`)},
+		{"content not an array", editWeb(t, wContent, `"content":"#x"`)},
+		{"content over limit", editWeb(t, wContent, `"content":[`+numbered(`".c%d"`, 33)+`]`)},
+
+		{"user_agent null", editWeb(t, wUserAgent, `"user_agent":null`)},
+		{"seeds null", editWeb(t, wSeeds, `"seeds":null`)},
+		{"sitemaps null", editWeb(t, wSitemaps, `"sitemaps":null`)},
+		{"follow null", editWeb(t, wFollow, `"follow":null`)},
+		{"pages null", editWeb(t, wPages, `"pages":null`)},
+		{"content null", editWeb(t, wContent, `"content":null`)},
+		{"exclude null", editWeb(t, wExclude, `"exclude":null`)},
+
+		{"unknown field", editWeb(t, `"id":"dieuca"`, `"extra":1,"id":"dieuca"`)},
+		{"case alias field", editWeb(t, `"user_agent"`, `"User_agent"`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(strings.NewReader(withSources(tc.input)))
+			if err == nil || cfg.Sources != nil {
+				t.Fatalf("Load(%q) = %+v, %v; want zero config and error", tc.input, cfg, err)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsSyntheticWithWebFields(t *testing.T) {
+	for _, field := range []string{
+		`"user_agent":"msearch/0.1"`,
+		`"seeds":["https://synthetic.invalid/"]`,
+		`"sitemaps":"robots"`,
+		`"follow":"^/a"`,
+		`"pages":"^/a"`,
+		`"content":["#x"]`,
+		`"exclude":["nav"]`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			input := withSources(strings.Replace(syntheticSource, "}", ","+field+"}", 1))
+			cfg, err := config.Load(strings.NewReader(input))
+			if err == nil || cfg.Sources != nil {
+				t.Fatalf("Load(%q) = %+v, %v; want zero config and error", input, cfg, err)
+			}
+		})
+	}
+}
+
+func TestSourceJSONStable(t *testing.T) {
+	data, err := os.ReadFile("../../config/sources.example.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(strings.NewReader(string(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(cfg.Sources[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wantJSON = `{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"synthetic"}`
+	if string(got) != wantJSON {
+		t.Fatalf("synthetic JSON = %s; want %s", got, wantJSON)
+	}
+
+	web, err := config.Load(strings.NewReader(withSources(webSource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marshaled, err := json.Marshal(web.Sources[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := config.Load(strings.NewReader(withSources(string(marshaled))))
+	if err != nil {
+		t.Fatalf("reload of marshaled web source: %v", err)
+	}
+	orig, reloaded := web.Sources[0], again.Sources[0]
+	if orig.Follow.String() != reloaded.Follow.String() || orig.Pages.String() != reloaded.Pages.String() ||
+		!reflect.DeepEqual(orig.Seeds, reloaded.Seeds) || !reflect.DeepEqual(orig.Content, reloaded.Content) ||
+		!reflect.DeepEqual(orig.Exclude, reloaded.Exclude) {
+		t.Fatalf("round trip changed source:\n got %+v\nwant %+v", reloaded, orig)
+	}
+}
+
+func TestValidateProgrammaticWebSource(t *testing.T) {
+	cfg, err := config.Load(strings.NewReader(withSources(webSource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := cfg.Sources[0]
+	if err := base.Validate(); err != nil {
+		t.Fatalf("unmodified copy: %v", err)
+	}
+	mutations := map[string]func(*config.Source){
+		"nil pages":         func(s *config.Source) { s.Pages = nil },
+		"zero selector":     func(s *config.Source) { s.Content = []config.Selector{{}} },
+		"uppercase tag":     func(s *config.Source) { s.Content = []config.Selector{{Kind: config.SelectTag, Name: "H1"}} },
+		"empty pages regex": func(s *config.Source) { s.Pages = regexp.MustCompile("") },
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			src := base
+			mutate(&src)
+			if err := src.Validate(); err == nil {
+				t.Fatalf("Validate(%s) = nil; want error", name)
 			}
 		})
 	}

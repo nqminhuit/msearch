@@ -32,6 +32,9 @@ func ParseHymn(src config.Source, slug string, r io.Reader) (state.Hymn, error) 
 	if err := src.Validate(); err != nil {
 		return state.Hymn{}, err
 	}
+	if src.ID != config.SyntheticSourceID {
+		return state.Hymn{}, errors.New("fixture import needs the synthetic source")
+	}
 	page, err := url.Parse(src.Origin)
 	if err != nil {
 		return state.Hymn{}, err

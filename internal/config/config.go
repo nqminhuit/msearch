@@ -1,4 +1,5 @@
-// Package config loads the source configuration for the offline prototype.
+// Package config loads source configuration: synthetic fixture sources for
+// offline tests and web sources described by origin, seeds, patterns and selectors.
 package config
 
 import (
@@ -7,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 const SyntheticSourceID = "synthetic"
@@ -29,28 +32,192 @@ type Config struct {
 	Sources []Source `json:"sources"`
 }
 
+// Source is either the synthetic fixture source or a web source.
 type Source struct {
 	ID        string    `json:"id"`
 	Origin    string    `json:"origin"`
 	LyricMode LyricMode `json:"lyric_mode"`
+
+	UserAgent string      `json:"user_agent,omitempty"`
+	Seeds     []string    `json:"seeds,omitempty"`
+	Sitemaps  SitemapMode `json:"sitemaps,omitempty"`
+	// Pages selects indexable pages; Follow selects listing pages whose links
+	// are followed (nil Follow follows none). Config only compiles them; the
+	// discovery stage matches each with an unanchored MatchString against a
+	// same-origin link's RequestURI (escaped path plus "?query" when present,
+	// no scheme or host, fragments and tracking parameters stripped), for
+	// example "/theloai/thanh-ca?p=2". Patterns should anchor themselves.
+	Follow  *regexp.Regexp `json:"follow,omitempty"`
+	Pages   *regexp.Regexp `json:"pages,omitempty"`
+	Content []Selector     `json:"content,omitempty"`
+	Exclude []Selector     `json:"exclude,omitempty"`
 }
 
-// Validate enforces the offline source boundary for both JSON-loaded and
-// programmatically supplied sources. The origin is not a fetch target.
+// SitemapMode says where a web source finds sitemaps.
+type SitemapMode string
+
+const SitemapsRobots SitemapMode = "robots"
+
+const (
+	maxSeeds        = 64
+	maxSelectors    = 32
+	maxPatternBytes = 512
+	maxUserAgent    = 512
+)
+
+var (
+	webIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+	digitsOnly   = regexp.MustCompile(`^[0-9]+$`)
+)
+
+// Validate enforces the source rules for both JSON-loaded and programmatically
+// supplied sources. Synthetic origins are never fetch targets.
 func (src Source) Validate() error {
-	if src.ID != SyntheticSourceID {
-		return errors.New(`id must be "synthetic"`)
+	if src.ID == SyntheticSourceID {
+		return src.validateSynthetic()
 	}
+	return src.validateWeb()
+}
+
+func (src Source) validateSynthetic() error {
 	if !isSyntheticOrigin(src.Origin) {
 		return errors.New("origin must be https:// followed by a lowercase DNS name under .invalid, with no port or other URL parts")
 	}
 	if !src.LyricMode.Valid() {
 		return errors.New(`lyric_mode must be "synthetic" or "metadata-only"`)
 	}
+	if src.UserAgent != "" || len(src.Seeds) > 0 || src.Sitemaps != "" || src.Follow != nil ||
+		src.Pages != nil || len(src.Content) > 0 || len(src.Exclude) > 0 {
+		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, follow, pages, content or exclude")
+	}
 	return nil
 }
 
-// Load reads a single JSON configuration for one synthetic source.
+func (src Source) validateWeb() error {
+	if !webIDPattern.MatchString(src.ID) {
+		return errors.New("id must match ^[a-z][a-z0-9-]{0,31}$")
+	}
+	host, ok := webHost(src.Origin)
+	if !ok {
+		return errors.New("origin must be https:// followed by a lowercase DNS name with at least two labels, with no port or other URL parts")
+	}
+	if src.LyricMode != LyricModeMetadataOnly {
+		return errors.New(`lyric_mode must be "metadata-only"`)
+	}
+	if err := validUserAgent(src.UserAgent); err != nil {
+		return err
+	}
+	if err := validSeeds(src.Seeds, host); err != nil {
+		return err
+	}
+	if src.Sitemaps != "" && src.Sitemaps != SitemapsRobots {
+		return errors.New(`sitemaps must be "" or "robots"`)
+	}
+	if len(src.Seeds) == 0 && src.Sitemaps == "" {
+		return errors.New("seeds or sitemaps is required")
+	}
+	if src.Pages == nil {
+		return errors.New("pages is required")
+	}
+	for name, re := range map[string]*regexp.Regexp{"pages": src.Pages, "follow": src.Follow} {
+		if re != nil && (re.String() == "" || len(re.String()) > maxPatternBytes) {
+			return fmt.Errorf("%s must be 1 to %d bytes", name, maxPatternBytes)
+		}
+	}
+	for name, list := range map[string][]Selector{"content": src.Content, "exclude": src.Exclude} {
+		if err := validSelectors(name, list); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validSelectors(name string, list []Selector) error {
+	if len(list) > maxSelectors {
+		return fmt.Errorf("%s has more than %d selectors", name, maxSelectors)
+	}
+	seen := map[Selector]bool{}
+	for _, s := range list {
+		if !s.Valid() {
+			return fmt.Errorf("%s has an invalid selector", name)
+		}
+		if seen[s] {
+			return fmt.Errorf("%s repeats selector %q", name, s.String())
+		}
+		seen[s] = true
+	}
+	return nil
+}
+
+// webHost returns the host of a canonical https origin naming a public-looking
+// lowercase DNS name.
+func webHost(origin string) (string, bool) {
+	host, ok := strings.CutPrefix(origin, "https://")
+	if !ok || len(host) > 253 || strings.HasSuffix(host, ".invalid") {
+		return "", false
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return "", false
+	}
+	for _, label := range labels {
+		if !dnsLabel.MatchString(label) {
+			return "", false
+		}
+	}
+	if digitsOnly.MatchString(labels[len(labels)-1]) {
+		return "", false
+	}
+	return host, true
+}
+
+func validUserAgent(ua string) error {
+	if ua == "" {
+		return errors.New("user_agent is required")
+	}
+	if len(ua) > maxUserAgent || ua != strings.TrimSpace(ua) {
+		return fmt.Errorf("user_agent must be at most %d bytes with no leading or trailing space", maxUserAgent)
+	}
+	for i := 0; i < len(ua); i++ {
+		if ua[i] < 0x20 || ua[i] > 0x7e {
+			return errors.New("user_agent must be printable ASCII")
+		}
+	}
+	token, _, _ := strings.Cut(ua, "/")
+	token, _, _ = strings.Cut(token, " ")
+	if token == "" {
+		return errors.New("user_agent product token is empty")
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '-' || c == '_') {
+			return errors.New("user_agent product token must be ASCII letters, - or _")
+		}
+	}
+	return nil
+}
+
+func validSeeds(seeds []string, host string) error {
+	if len(seeds) > maxSeeds {
+		return fmt.Errorf("seeds has more than %d entries", maxSeeds)
+	}
+	seen := map[string]bool{}
+	for _, seed := range seeds {
+		if seen[seed] {
+			return fmt.Errorf("seeds repeats %q", seed)
+		}
+		seen[seed] = true
+		u, err := url.Parse(seed)
+		if err != nil || u.String() != seed || u.Scheme != "https" || u.Host != host ||
+			u.User != nil || u.Fragment != "" || u.Port() != "" || !strings.HasPrefix(u.Path, "/") ||
+			strings.ContainsAny(seed, " \\") || strings.ContainsFunc(seed, unicode.IsControl) {
+			return fmt.Errorf("seed %q must be a canonical https URL on the origin host", seed)
+		}
+	}
+	return nil
+}
+
+// Load reads a JSON configuration with one or more sources.
 func Load(r io.Reader) (Config, error) {
 	dec := json.NewDecoder(r)
 	var rawSources []json.RawMessage
@@ -63,22 +230,102 @@ func Load(r io.Reader) (Config, error) {
 		}
 		return Config{}, errors.New("config: trailing data")
 	}
-	if len(rawSources) != 1 {
-		return Config{}, errors.New("config: sources must contain exactly one synthetic source")
+	if len(rawSources) == 0 {
+		return Config{}, errors.New("config: sources must be a non-empty array")
 	}
 
+	cfg := Config{Sources: make([]Source, 0, len(rawSources))}
+	ids, origins := map[string]bool{}, map[string]bool{}
+	for i, raw := range rawSources {
+		src, err := decodeSource(raw)
+		if err == nil {
+			err = src.Validate()
+		}
+		if err == nil && ids[src.ID] {
+			err = fmt.Errorf("duplicate id %q", src.ID)
+		}
+		if err == nil && origins[src.Origin] {
+			err = fmt.Errorf("duplicate origin %q", src.Origin)
+		}
+		if err != nil {
+			return Config{}, fmt.Errorf("config: sources[%d]: %w", i, err)
+		}
+		ids[src.ID], origins[src.Origin] = true, true
+		cfg.Sources = append(cfg.Sources, src)
+	}
+	return cfg, nil
+}
+
+func decodeSource(raw json.RawMessage) (Source, error) {
 	var src Source
-	if err := decodeObject(json.NewDecoder(bytes.NewReader(rawSources[0])), map[string]any{
+	var userAgent, sitemaps, follow, pages *string
+	var seeds, content, exclude *[]string
+	err := decodeObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
 		"id":         &src.ID,
 		"origin":     &src.Origin,
 		"lyric_mode": &src.LyricMode,
-	}); err != nil {
-		return Config{}, fmt.Errorf("config: sources[0]: %w", err)
+		"user_agent": &userAgent,
+		"seeds":      &seeds,
+		"sitemaps":   &sitemaps,
+		"follow":     &follow,
+		"pages":      &pages,
+		"content":    &content,
+		"exclude":    &exclude,
+	})
+	if err != nil {
+		return Source{}, err
 	}
-	if err := src.Validate(); err != nil {
-		return Config{}, fmt.Errorf("config: sources[0]: %w", err)
+	// A pointer stays nil for both an absent field and JSON null; re-scan the
+	// raw object so an explicit null is rejected.
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &present); err != nil {
+		return Source{}, err
 	}
-	return Config{Sources: []Source{src}}, nil
+	for _, name := range []string{"user_agent", "seeds", "sitemaps", "follow", "pages", "content", "exclude"} {
+		if v, ok := present[name]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return Source{}, fmt.Errorf("field %q must not be null", name)
+		}
+	}
+	if userAgent != nil {
+		src.UserAgent = *userAgent
+	}
+	if sitemaps != nil {
+		src.Sitemaps = SitemapMode(*sitemaps)
+	}
+	if seeds != nil {
+		src.Seeds = *seeds
+	}
+	for _, p := range []struct {
+		name string
+		in   *string
+		out  **regexp.Regexp
+	}{{"follow", follow, &src.Follow}, {"pages", pages, &src.Pages}} {
+		if p.in == nil {
+			continue
+		}
+		re, err := regexp.Compile(*p.in)
+		if err != nil {
+			return Source{}, fmt.Errorf("field %q: %w", p.name, err)
+		}
+		*p.out = re
+	}
+	for _, p := range []struct {
+		name string
+		in   *[]string
+		out  *[]Selector
+	}{{"content", content, &src.Content}, {"exclude", exclude, &src.Exclude}} {
+		if p.in == nil {
+			continue
+		}
+		for _, s := range *p.in {
+			sel, err := ParseSelector(s)
+			if err != nil {
+				return Source{}, fmt.Errorf("field %q: %w", p.name, err)
+			}
+			*p.out = append(*p.out, sel)
+		}
+	}
+	return src, nil
 }
 
 // decodeObject requires exact field names and rejects repeats. The decoder's
