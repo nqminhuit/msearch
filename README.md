@@ -71,6 +71,40 @@ EOF
 
 The mode is immutable for a source in an existing state database. Use a fresh state path and a new output path; creating a metadata-only snapshot does not redact or replace an older synthetic snapshot. Stop the server with **Ctrl+C** and remove the temporary workspace when done.
 
+## Source config
+
+`sources` is a non-empty array; ids and origins must be unique. A source is either the synthetic fixture source (`id` `synthetic`, a `.invalid` origin, none of the web fields) or a web source with these fields:
+
+- `id`: lowercase letters, digits and `-`, starting with a letter, at most 32 characters.
+- `origin`: canonical `https://` host name with no port, path or other URL parts.
+- `lyric_mode`: `metadata-only` for now.
+- `user_agent`: required, such as `msearch/0.1`. There is no default.
+- `seeds`: optional list of canonical `https` URLs on the origin host.
+- `sitemaps`: optional, `"robots"` to read the sitemaps listed in robots.txt. At least one of `seeds` or `sitemaps` is required.
+- `pages`: required regular expression selecting indexable pages.
+- `follow`: optional regular expression selecting listing pages whose links are followed. Without it no listing pages are followed.
+- `content` and `exclude`: optional lists of `#id`, `.class` or `tag` selectors for the text to keep and the parts to drop.
+
+Both regular expressions are matched unanchored against a same-origin link's request URI (the escaped path plus `?query` when present, no scheme or host, with fragments and tracking parameters removed), for example `/theloai/thanh-ca?p=2`, so anchor them yourself with `^`. A link that matches both is a page.
+
+```json
+{
+  "sources": [
+    {
+      "id": "dieuca",
+      "origin": "https://dieuca.net",
+      "lyric_mode": "metadata-only",
+      "user_agent": "msearch/0.1",
+      "sitemaps": "robots",
+      "pages": "^/\\d{4}/\\d{2}/[^/]+\\.html$",
+      "content": ["#post-body"]
+    }
+  ]
+}
+```
+
+Live crawling arrives with a later `hymncrawl` crawl mode. Until real-source indexing lands, the index and `hymncrawl` fixture mode accept only the synthetic source. `config/sources.example.json` stays synthetic-only.
+
 ## Offline crawl smoke test
 
 Internal libraries provide robots policy checks, scope-checked HTTP fetching, durable request gates and a revisit queue. They are not wired into the fixture CLI. This smoke test uses an invented page on one pinned loopback listener and reopens SQLite between runs to verify conditional GET, parser failure backoff and resuming after a host pause:

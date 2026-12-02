@@ -41,6 +41,9 @@ func LoadFixtures(ctx context.Context, src config.Source, dir string) ([]state.H
 	if err := src.Validate(); err != nil {
 		return nil, err
 	}
+	if src.ID != config.SyntheticSourceID {
+		return nil, errors.New("fixture import needs the synthetic source")
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open fixture directory: %w", err)
