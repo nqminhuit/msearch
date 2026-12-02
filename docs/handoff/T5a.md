@@ -10,7 +10,7 @@ Conductor: `msearch-conductor`, set `msearch`. Spec, API notes and risks: `docs/
 
 ## State
 
-PR [#8](https://github.com/nqminhuit/msearch/pull/8), branch `t5a-live-crawl` (worktree `~/worktrees/msearch/msearch-t5a`). Production commits: 5d47278 (loop), fba0b91 (wait out robots expiry), 50dbc48 (`minSpacing` 5 s, minh), e19d2d5 (never reschedule inside the run). Tests: 4dbd3aa, 0d5c3e8 (reschedule fix). Two review rounds passed; CI green on 0d5c3e8; PR is ready. Squash-merge needs minh's confirmation in this pane.
+PR [#8](https://github.com/nqminhuit/msearch/pull/8), branch `t5a-live-crawl` (worktree `~/worktrees/msearch/msearch-t5a`). Production commits: 5d47278 (loop), fba0b91 (wait out robots expiry), 50dbc48 (`minSpacing` 5 s, minh), e19d2d5 (never reschedule inside the run). Tests: 4dbd3aa, 0d5c3e8 (reschedule fix). Merged (squash) as 5b4ce34 after two review rounds and green CI, with minh's confirmation.
 
 ## API (for T5b, T7)
 

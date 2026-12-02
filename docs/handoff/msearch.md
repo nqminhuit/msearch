@@ -13,8 +13,8 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | merged (9fe56d7) | [#6](https://github.com/nqminhuit/msearch/pull/6) | – | done |
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
 | T8 | SearXNG-compatible `/search` returning JSON | ready for review, 2 rounds passed, CI green on 12997fb | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | minh confirms merge in T8 pane |
-| T5a | `hymncrawl` live crawl loop, resume, caps | ready for review, 2 rounds passed (reschedule fix e19d2d5), CI green on 0d5c3e8 | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | minh confirms merge in T5a pane |
-| T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
+| T5a | `hymncrawl` live crawl loop, resume, caps | merged (5b4ce34) | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | done |
+| T5b | Skip unchanged pages (feed `updated` time, conditional GET) | starting | – | – | plan |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | ready for review, 2 rounds passed, CI green on 92d9980 | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | minh confirms merge in T9 pane; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack today) |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
 
