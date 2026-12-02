@@ -29,7 +29,7 @@ make index WORKSPACE="$demo" &&
 make serve WORKSPACE="$demo"
 ```
 
-`crawl-dry-run` is a local fixture import only: it writes `state.sqlite` in the selected workspace. `index` creates `search.sqlite` and will not replace an existing file. Use a new workspace for a fresh build. `serve` accepts `LISTEN=127.0.0.1:8081` or `LISTEN='[::1]:8080'` as an override; hostnames, wildcards, and non-loopback addresses are rejected. For direct CLI use, run `./bin/hymnserve -index "$demo/search.sqlite" -listen 127.0.0.1:8080` in place of `make serve`.
+`crawl-dry-run` is a local fixture import only: it writes `state.sqlite` in the selected workspace. `index` creates `search.sqlite` and will not replace an existing file. Use a new workspace for a fresh build. `serve` accepts `LISTEN=127.0.0.1:8081` or `LISTEN='[::1]:8080'` as an override; the address must be a literal IP and numeric port, and hostnames are rejected. The default is loopback; a non-loopback address such as `0.0.0.0:8080` is used only when passed explicitly (the server then logs a warning). For direct CLI use, run `./bin/hymnserve -index "$demo/search.sqlite" -listen 127.0.0.1:8080` in place of `make serve`.
 
 In a second terminal, open `http://127.0.0.1:8080/` in a browser, or check the demo with a loopback-only client:
 
@@ -121,3 +121,48 @@ There is no sitemap, feed or listing discovery, real-site adapter, live schedule
 - The raw query string is limited to 4 KiB, and search terms to 200 characters and 12 normalized words. Malformed input gets a friendly HTTP 400. At most four searches are admitted at a time; overload returns 503 immediately. The one-second search deadline includes SQLite connection wait; a timeout returns 504. The server does not log raw queries.
 - `GET /healthz` reports liveness. `GET /readyz` reports whether an index passed startup validation. With a missing or invalid snapshot, the server remains live, but readiness and search return HTTP 503. Supply a valid snapshot and restart; there is no per-request open or reload. Do not modify a snapshot while the server is using it.
 - `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. The demo has no real-source attribution or removal contact.
+
+## Container
+
+Build the image with `podman build -t msearch -f Containerfile .`. It holds `hymncrawl`, `hymnindex` and `hymnserve`, runs as a non-root user, and keeps all data in the `/data` volume; no index or state is baked in. Use a named volume (`-v msearch-data:/data`). For a bind mount under rootless podman, use `-v "$PWD/data:/data:Z,U"`.
+
+Crawl and index inside the volume by overriding the entrypoint. `hymncrawl` currently imports synthetic fixtures only (a live crawl arrives with T5a), so mount a config and fixture directory:
+
+```sh
+podman run --rm -v msearch-data:/data \
+  -v ./config/sources.example.json:/config/sources.json:ro,Z \
+  -v ./testdata/sources/synthetic:/fixtures:ro,Z \
+  --entrypoint hymncrawl msearch -config /config/sources.json -fixtures /fixtures -state /data/state.sqlite
+podman run --rm -v msearch-data:/data --entrypoint hymnindex msearch -state /data/state.sqlite -out /data/search.sqlite
+```
+
+Serve on the host's loopback only. The container listens on `0.0.0.0:8080` inside its own network namespace; `-p 127.0.0.1:...` keeps it off the host's other interfaces:
+
+```sh
+podman run -d --name msearch -v msearch-data:/data -p 127.0.0.1:8080:8080 msearch
+```
+
+To serve SearXNG on a shared podman network instead, skip `-p` and join the network SearXNG's container uses (`<net>`):
+
+```sh
+podman run -d --name msearch -v msearch-data:/data --network <net> --network-alias msearch msearch
+```
+
+Sample SearXNG `settings.yml` engine entry:
+
+```yaml
+engines:
+  - name: msearch
+    engine: json_engine
+    shortcut: ms
+    categories: general
+    paging: true
+    search_url: http://msearch:8080/search?q={query}&pageno={pageno}&format=json
+    results_query: results
+    url_query: url
+    title_query: title
+    content_query: content
+    timeout: 3.0
+```
+
+The `/search` JSON endpoint comes from T8; `pageno` is 1-50, title and URL are required, and content is a plain-text snippet.
