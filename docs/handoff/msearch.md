@@ -21,7 +21,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | done |
 | T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | merged (dd625e1) | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | done |
 | T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | merged (de5306f) | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | done; check `outdated` in the next full crawl |
-| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, daily refresh | starting | – | – | plan |
+| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, daily refresh | plan done, implementing on `t15-actions-crawl` (workflow + 2 scripts + README); schedule gated on repo variable `CRAWL_SCHEDULE=on`; state in Actions cache | – | minh to OK cron every 6 h instead of daily | stacea, review, PR |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
