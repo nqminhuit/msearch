@@ -3,7 +3,9 @@ package crawl
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +24,7 @@ import (
 	"golang.org/x/text/encoding/charmap"
 
 	"msearch/internal/config"
+	"msearch/internal/extract"
 	"msearch/internal/sources"
 	"msearch/internal/state"
 )
@@ -276,7 +279,7 @@ func TestLiveRobotsSitemapFeedFetchesHymns(t *testing.T) {
 	}
 	for _, p := range []string{hymnPrefix + "1", hymnPrefix + "2"} {
 		h := hymns[base+p]
-		if h.Title == "" || !strings.Contains(h.Lyrics, "Lời ca") || h.ParserVersion != extractionVersion(src.Content, src.Exclude) {
+		if h.Title == "" || !strings.Contains(h.Lyrics, "Lời ca") || h.ParserVersion != extractionVersion(src.Content, src.Exclude, src.Title) {
 			t.Fatalf("hymn %s = %+v", p, h)
 		}
 		wantInterval(t, urlAt(t, s, base+p), 30*24*time.Hour)
@@ -1181,9 +1184,65 @@ func TestLiveChangedSelectorsForceReextraction(t *testing.T) {
 		t.Fatalf("summary %+v, want the hymn re-saved", sum)
 	}
 	h := activeHymns(t, s)[base+hymnPrefix+"1"]
-	if h.ParserVersion != extractionVersion(src.Content, src.Exclude) || h.ParserVersion == extractionVersion(nil, nil) {
+	if h.ParserVersion != extractionVersion(src.Content, src.Exclude, src.Title) || h.ParserVersion == extractionVersion(nil, nil, nil) {
 		t.Fatalf("parser version %q after selector change", h.ParserVersion)
 	}
+}
+
+func TestLiveTitleRulesForceReextraction(t *testing.T) {
+	w := &wire{}
+	page := &hymnPage{title: "Sheet <strong>Bài một</strong> PDF", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{hymnPrefix + "1": page.serve})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	mustRun(t, s, liveConfig(fixtureSource(base, hymnPrefix+"1")), opt)
+
+	src := fixtureSource(base, hymnPrefix+"1")
+	src.Title = []config.SelectorPath{mustTitlePath(t, "h1 strong")}
+	clock.time = clock.now().Add(revisitGap)
+	sum := mustRun(t, s, liveConfig(src), opt)
+	reqs := page.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("hymn requests = %d, want 2", len(reqs))
+	}
+	for _, h := range []string{"If-None-Match", "If-Modified-Since"} {
+		if got := reqs[1].Get(h); got != "" {
+			t.Fatalf("%s = %q after title rule added, want none", h, got)
+		}
+	}
+	if sum.Saved != 1 || sum.NotModified != 0 {
+		t.Fatalf("summary %+v, want the hymn re-saved", sum)
+	}
+	h := activeHymns(t, s)[base+hymnPrefix+"1"]
+	if h.Title != "Bài một" {
+		t.Fatalf("title = %q after title rule added, want %q", h.Title, "Bài một")
+	}
+	if h.ParserVersion != extractionVersion(src.Content, src.Exclude, src.Title) {
+		t.Fatalf("parser version %q after title rule added", h.ParserVersion)
+	}
+}
+
+func TestExtractionVersionPinsTitleRules(t *testing.T) {
+	content := []config.Selector{{Kind: config.SelectTag, Name: "div"}}
+	exclude := []config.Selector{{Kind: config.SelectClass, Name: "share"}}
+	sum := sha256.Sum256([]byte(fmt.Sprint(content, "|", exclude)))
+	want := extract.Version + "+" + hex.EncodeToString(sum[:])[:12]
+	if got := extractionVersion(content, exclude, nil); got != want {
+		t.Fatalf("extractionVersion without title = %q; want %q", got, want)
+	}
+	if got := extractionVersion(content, exclude, []config.SelectorPath{mustTitlePath(t, "h1 strong")}); got == want {
+		t.Fatalf("extractionVersion with title = %q; want it to differ from %q", got, want)
+	}
+}
+
+func mustTitlePath(t *testing.T, s string) config.SelectorPath {
+	t.Helper()
+	p, err := config.ParseSelectorPath(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 func TestLiveFeedHintSkipsUnchangedHymn(t *testing.T) {
@@ -1371,7 +1430,7 @@ func TestLiveChangedSelectorsOverrideFeedHint(t *testing.T) {
 		}
 	}
 	h := activeHymns(t, s)[base+hymnPrefix+"1"]
-	if h.ParserVersion != extractionVersion(src.Content, src.Exclude) {
+	if h.ParserVersion != extractionVersion(src.Content, src.Exclude, src.Title) {
 		t.Fatalf("parser version %q after selector change", h.ParserVersion)
 	}
 }

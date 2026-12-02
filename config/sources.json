@@ -17,7 +17,8 @@
       "follow": "^/theloai/(nhac-thanh-ca|thanh-ca-imprimatur|thanh-vinh-dap-ca|hymns|piano-thanh-ca|nhac-giang-sinh|nhac-cau-hon)(\\?p=[0-9]+)?$",
       "pages": "^/nhac/[0-9]+-[a-z0-9-]+$",
       "content": [".mb-3"],
-      "exclude": [".col-md-4"]
+      "exclude": [".col-md-4"],
+      "title": ["h1 strong"]
     },
     {
       "id": "dieuca",

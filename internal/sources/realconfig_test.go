@@ -39,6 +39,9 @@ func TestRealSourcesConfig(t *testing.T) {
 	}
 	assertSelectors(t, "truongca content", tc.Content, ".mb-3")
 	assertSelectors(t, "truongca exclude", tc.Exclude, ".col-md-4")
+	if len(tc.Title) != 1 || tc.Title[0].String() != "h1 strong" || len(dc.Title) != 0 {
+		t.Fatalf("title rules: truongca %v, dieuca %v; want [h1 strong] and none", tc.Title, dc.Title)
+	}
 
 	if len(dc.SitemapURLs) != 1 || dc.SitemapURLs[0] != dieucaSitemapURL || dc.Sitemaps != "" {
 		t.Fatalf("dieuca sitemap_urls = %v, sitemaps = %q", dc.SitemapURLs, dc.Sitemaps)

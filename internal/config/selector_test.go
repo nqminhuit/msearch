@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -138,5 +139,97 @@ c">x</div><DIV ID="Other">y</DIV><svg><title id="t">s</title></svg><!-- c --></b
 		if (config.Selector{}).Matches(n) {
 			t.Errorf("zero selector matched %q", n.Data)
 		}
+	}
+}
+
+const titleRule = "h1 strong"
+
+func mustPath(t *testing.T, s string) config.SelectorPath {
+	t.Helper()
+	p, err := config.ParseSelectorPath(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestParseSelectorPath(t *testing.T) {
+	for _, in := range []string{titleRule, ".downloadtitle strong", "#main h1", "div div div span"} {
+		t.Run(in, func(t *testing.T) {
+			got, err := config.ParseSelectorPath(in)
+			if err != nil || !got.Valid() || got.String() != in {
+				t.Fatalf("ParseSelectorPath(%q) = %v, %v; want a valid path that round-trips", in, got, err)
+			}
+		})
+	}
+	if got := mustPath(t, titleRule); len(got) != 2 {
+		t.Fatalf("steps of %q = %d; want 2", titleRule, len(got))
+	}
+
+	invalid := []string{"", " h1", "h1 ", "h1  strong", "h1\tstrong", "h1 > strong", "a b c d e", "H1 strong", "h1 .bad!"}
+	for _, in := range invalid {
+		t.Run("invalid "+in, func(t *testing.T) {
+			got, err := config.ParseSelectorPath(in)
+			if err == nil || got != nil {
+				t.Fatalf("ParseSelectorPath(%q) = %v, %v; want nil and error", in, got, err)
+			}
+		})
+	}
+}
+
+func elementByID(t *testing.T, nodes []*html.Node, id string) *html.Node {
+	t.Helper()
+	for _, n := range nodes {
+		for _, a := range n.Attr {
+			if n.Type == html.ElementNode && a.Key == "id" && a.Val == id {
+				return n
+			}
+		}
+	}
+	t.Fatalf("no element with id %q", id)
+	return nil
+}
+
+func TestSelectorPathMatches(t *testing.T) {
+	root, err := html.Parse(strings.NewReader(`<div class="x"><p><b id="t">a</b></p></div><b id="u">b</b>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []*html.Node
+	collectNodes(root, &all)
+	for _, tc := range []struct {
+		path, id string
+		want     bool
+	}{
+		{".x b", "t", true},
+		{".x b", "u", false},
+		{"p b", "t", true},
+		{"p b", "u", false},
+		{"b", "t", true},
+		{"b", "u", true},
+		{".x p b", "t", true},
+		{"p .x b", "t", false},
+		{"p .x b", "u", false},
+	} {
+		if got := mustPath(t, tc.path).Matches(elementByID(t, all, tc.id)); got != tc.want {
+			t.Errorf("%s.Matches(#%s) = %t; want %t", tc.path, tc.id, got, tc.want)
+		}
+	}
+	if mustPath(t, "b").Matches(nil) {
+		t.Error("path matched a nil node")
+	}
+}
+
+func TestSelectorPathJSON(t *testing.T) {
+	data, err := json.Marshal(mustPath(t, titleRule))
+	if err != nil || string(data) != `"`+titleRule+`"` {
+		t.Fatalf("Marshal = %s, %v; want %q", data, err, titleRule)
+	}
+	var got config.SelectorPath
+	if err := json.Unmarshal([]byte(`"`+titleRule+`"`), &got); err != nil || got.String() != titleRule {
+		t.Fatalf("Unmarshal = %v, %v; want %q", got, err, titleRule)
+	}
+	if err := json.Unmarshal([]byte(`"h1  strong"`), &got); err == nil {
+		t.Fatal("Unmarshal of a double-space path succeeded")
 	}
 }

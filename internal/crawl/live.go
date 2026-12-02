@@ -62,6 +62,7 @@ type LiveSource struct {
 	RobotsSitemaps   bool
 	Rules            sources.LinkRules
 	Content, Exclude []config.Selector
+	Title            []config.SelectorPath
 }
 
 type LiveConfig struct {
@@ -169,8 +170,16 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 
 // extractionVersion identifies the extractor and the selectors that shape its
 // output, so a selector change forces re-extraction instead of a 304.
-func extractionVersion(content, exclude []config.Selector) string {
-	sum := sha256.Sum256([]byte(fmt.Sprint(content, "|", exclude)))
+func extractionVersion(content, exclude []config.Selector, title []config.SelectorPath) string {
+	in := fmt.Sprint(content, "|", exclude)
+	if len(title) > 0 {
+		rules := make([]string, len(title))
+		for i, t := range title {
+			rules[i] = t.String()
+		}
+		in += "|" + strings.Join(rules, ",")
+	}
+	sum := sha256.Sum256([]byte(in))
 	return extract.Version + "+" + hex.EncodeToString(sum[:])[:12]
 }
 
@@ -211,7 +220,7 @@ func (r *liveRun) run(ctx context.Context, runID string, cfg LiveConfig, opt fet
 	fcfg := Config{UserAgent: cfg.UserAgent, MaxRequests: cfg.MaxRequests, MaxDuration: cfg.MaxDuration}
 	for _, src := range cfg.Sources {
 		fcfg.Origins = append(fcfg.Origins, Origin{URL: src.Origin, Paths: []string{"/"}})
-		r.sources = append(r.sources, &liveSource{LiveSource: src, parserVersion: extractionVersion(src.Content, src.Exclude)})
+		r.sources = append(r.sources, &liveSource{LiveSource: src, parserVersion: extractionVersion(src.Content, src.Exclude, src.Title)})
 	}
 	f, err := newFetcherWithOptions(ctx, r.store, runID, fcfg, opt)
 	if err != nil {
@@ -612,13 +621,16 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 	if err != nil {
 		return parserFailure(id, err)
 	}
-	page, err := extract.Extract(rd, s.Content, s.Exclude)
+	page, err := extract.Extract(rd, s.Content, s.Exclude, s.Title)
 	if err != nil {
 		return parserFailure(id, err)
 	}
 	if page.Fallback {
 		r.sum.Fallbacks++
 		r.logger.Warn("content selectors matched nothing (template drift?)", "source", s.ID, "url", res.URL)
+	}
+	if page.TitleFallback {
+		r.logger.Warn("title selectors matched nothing (template drift?)", "source", s.ID, "url", res.URL)
 	}
 	out := state.FetchOutcome{Kind: state.FetchSuccess, HTTPStatus: http.StatusOK, FetchedAt: now,
 		NextFetchAt: r.notBefore(roundUpSecond(now.Add(hymnRevisit)))}

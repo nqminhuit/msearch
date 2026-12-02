@@ -87,6 +87,7 @@ The mode is immutable for a source in an existing state database. Use a fresh st
 - `pages`: required regular expression selecting indexable pages.
 - `follow`: optional regular expression selecting listing pages whose links are followed. Without it no listing pages are followed.
 - `content` and `exclude`: optional lists of `#id`, `.class` or `tag` selectors for the text to keep and the parts to drop.
+- `title`: optional list of title selectors, each 1 to 4 `#id`/`.class`/`tag` selectors separated by single spaces (descendant match, e.g. `"h1 strong"`). They are tried in order; the first non-blank match is the title. Without a match the title is the first `h1`, then `<title>`.
 
 Both regular expressions are matched unanchored against a same-origin link's request URI (the escaped path plus `?query` when present, no scheme or host, with fragments and tracking parameters removed), for example `/theloai/thanh-ca?p=2`, so anchor them yourself with `^`. A link that matches both is a page.
 

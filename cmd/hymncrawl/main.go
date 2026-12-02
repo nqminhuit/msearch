@@ -113,7 +113,7 @@ func runWeb(ctx context.Context, cfg config.Config, statePath string, maxRequest
 			ID: src.ID, Origin: src.Origin, LyricMode: src.LyricMode, ConfigHash: hash,
 			Seeds: src.Seeds, SitemapURLs: src.SitemapURLs, RobotsSitemaps: src.Sitemaps == config.SitemapsRobots,
 			Rules:   sources.LinkRules{Follow: src.Follow, Pages: src.Pages},
-			Content: src.Content, Exclude: src.Exclude,
+			Content: src.Content, Exclude: src.Exclude, Title: src.Title,
 		})
 	}
 	if len(agentIDs) > 0 {
