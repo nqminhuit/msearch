@@ -302,3 +302,30 @@ func TestMigrateTextLyricModeKeepsSourcesAndEnforcesModes(t *testing.T) {
 		t.Fatalf("foreign key not enforced after migration: %v", err)
 	}
 }
+
+func TestMigrateListedUpdatedKeepsVersionFourURLs(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(ctx, db, statemigrations.Scripts()[:4]); err != nil {
+		t.Fatal(err)
+	}
+	const url = "https://offline.invalid/hymn/1"
+	exec(t, db, `INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode)
+		VALUES ('synthetic', 'https://offline.invalid', 1, 'fixture-config-v1', 'text');
+		INSERT INTO urls (source_id, url, kind, discovered_at, next_fetch_at, status)
+		VALUES ('synthetic', '`+url+`', 'hymn', 0, 0, 'pending')`)
+
+	store := openTestStore(t, path)
+	if got := integer(t, db, `PRAGMA user_version`); got != len(statemigrations.Scripts()) {
+		t.Fatalf("user_version = %d, want %d", got, len(statemigrations.Scripts()))
+	}
+	got := mustURL(t, store, url)
+	if !got.ListedUpdatedAt.IsZero() || !got.ListedSeenAt.IsZero() {
+		t.Fatalf("migrated URL has listed hints: %+v", got)
+	}
+}
