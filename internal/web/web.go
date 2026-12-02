@@ -5,8 +5,11 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"html/template"
+	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"sort"
@@ -24,6 +27,13 @@ const (
 	maxRawQuery   = 4 << 10
 	maxSearches   = 4
 	searchTimeout = time.Second
+	searchPath    = "/search"
+
+	paramQuery  = "q"
+	paramPageno = "pageno"
+	paramFormat = "format"
+	formatHTML  = "html"
+	formatJSON  = "json"
 )
 
 //go:embed templates/*.html static/style.css
@@ -60,7 +70,13 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet {
+	if r.URL.Path == searchPath {
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			w.Header().Set("Allow", "GET, POST")
+			http.Error(w, "Chỉ hỗ trợ GET và POST.", http.StatusMethodNotAllowed)
+			return
+		}
+	} else if r.Method != http.MethodGet {
 		w.Header().Set("Allow", http.MethodGet)
 		http.Error(w, "Chỉ hỗ trợ GET.", http.StatusMethodNotAllowed)
 		return
@@ -72,6 +88,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/":
 		h.serveSearch(w, r)
+	case searchPath:
+		h.serveSearxng(w, r)
 	case "/healthz":
 		text(w, "ok\n")
 	case "/readyz":
@@ -123,12 +141,27 @@ type aboutSource struct {
 	Count      int
 }
 
+type outcome int
+
+const (
+	outcomeOK outcome = iota
+	outcomeBusy
+	outcomeInvalid
+	outcomeTimeout
+	outcomeFailed
+	outcomeCanceled
+)
+
 func (h *handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 	q, ok := parseQuery(r.URL.RawQuery)
 	if !ok {
 		render(w, http.StatusBadRequest, "search", searchView{Notice: "Tham số tìm kiếm không hợp lệ. Số trang phải từ 1 đến 50."})
 		return
 	}
+	h.serveHTML(w, r, q)
+}
+
+func (h *handler) serveHTML(w http.ResponseWriter, r *http.Request, q search.Query) {
 	view := searchView{Query: q}
 	if h.find == nil {
 		view.Notice = "Chưa có chỉ mục tìm kiếm hợp lệ. Hãy tạo chỉ mục và khởi động lại máy chủ."
@@ -140,27 +173,22 @@ func (h *handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	select {
-	case h.slots <- struct{}{}:
-	default:
+	page, out := h.execute(r.Context(), q)
+	status := http.StatusOK
+	switch out {
+	case outcomeCanceled:
+		return
+	case outcomeBusy:
 		view.Notice = "Đang có quá nhiều lượt tìm kiếm. Vui lòng thử lại sau."
 		w.Header().Set("Retry-After", "1")
-		render(w, http.StatusServiceUnavailable, "search", view)
-		return
-	}
-	page, err := h.runSearch(r.Context(), q)
-	if r.Context().Err() != nil {
-		return
-	}
-	status := http.StatusOK
-	switch {
-	case errors.Is(err, search.ErrInvalidQuery), errors.Is(err, search.ErrInvalidPage):
+		status = http.StatusServiceUnavailable
+	case outcomeInvalid:
 		status = http.StatusBadRequest
 		view.Notice = "Hãy nhập từ khóa có nghĩa, tối đa 200 ký tự và 12 từ, và chọn trang từ 1 đến 50."
-	case errors.Is(err, context.DeadlineExceeded):
+	case outcomeTimeout:
 		status = http.StatusGatewayTimeout
 		view.Notice = "Tìm kiếm đã hết thời gian chờ. Vui lòng thử lại."
-	case err != nil:
+	case outcomeFailed:
 		status = http.StatusServiceUnavailable
 		view.Notice = "Hiện không thể tìm kiếm. Vui lòng thử lại sau."
 	default:
@@ -174,6 +202,27 @@ func (h *handler) serveSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	render(w, status, "search", view)
+}
+
+// execute takes a search slot without queueing and classifies the result for both HTML and JSON.
+func (h *handler) execute(ctx context.Context, q search.Query) (search.Page, outcome) {
+	select {
+	case h.slots <- struct{}{}:
+	default:
+		return search.Page{}, outcomeBusy
+	}
+	page, err := h.runSearch(ctx, q)
+	switch {
+	case ctx.Err() != nil:
+		return search.Page{}, outcomeCanceled
+	case errors.Is(err, search.ErrInvalidQuery), errors.Is(err, search.ErrInvalidPage):
+		return search.Page{}, outcomeInvalid
+	case errors.Is(err, context.DeadlineExceeded):
+		return search.Page{}, outcomeTimeout
+	case err != nil:
+		return search.Page{}, outcomeFailed
+	}
+	return page, outcomeOK
 }
 
 // The deadline is applied before entering the reader, including time spent
@@ -200,13 +249,10 @@ func parseQuery(raw string) (search.Query, bool) {
 		if len(values) == 0 {
 			continue
 		}
-		if len(values) != 1 {
+		if len(values) != 1 || !validParam(values[0]) {
 			return search.Query{}, false
 		}
 		s := values[0]
-		if !utf8.ValidString(s) || utf8.RuneCountInString(s) > search.MaxQueryRunes || strings.IndexFunc(s, unicode.IsControl) >= 0 {
-			return search.Query{}, false
-		}
 		switch key {
 		case "q":
 			q.Text = s
@@ -215,17 +261,225 @@ func parseQuery(raw string) (search.Query, bool) {
 		case "category":
 			q.Category = s
 		case "page":
-			if strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
-				return search.Query{}, false
-			}
-			page, err := strconv.Atoi(s)
-			if err != nil || page < 1 || page > search.MaxPage {
+			page, ok := parsePageNumber(s)
+			if !ok {
 				return search.Query{}, false
 			}
 			q.Page = page
 		}
 	}
 	return q, true
+}
+
+func validParam(s string) bool {
+	return utf8.ValidString(s) && utf8.RuneCountInString(s) <= search.MaxQueryRunes && strings.IndexFunc(s, unicode.IsControl) < 0
+}
+
+func parsePageNumber(s string) (int, bool) {
+	if strings.IndexFunc(s, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
+		return 0, false
+	}
+	page, err := strconv.Atoi(s)
+	if err != nil || page < 1 || page > search.MaxPage {
+		return 0, false
+	}
+	return page, true
+}
+
+const (
+	errBadParams   = "invalid parameters"
+	errEmptyQuery  = "missing query"
+	errUnavailable = "search index unavailable"
+	errBusy        = "too many concurrent searches"
+	errTimeout     = "search timed out"
+	errFailed      = "search failed"
+)
+
+type searxResult struct {
+	URL           string    `json:"url"`
+	Title         string    `json:"title"`
+	Content       string    `json:"content"`
+	Engine        string    `json:"engine"`
+	Engines       []string  `json:"engines"`
+	Score         float64   `json:"score"`
+	Category      string    `json:"category"`
+	ParsedURL     [6]string `json:"parsed_url"`
+	Positions     []int     `json:"positions"`
+	PublishedDate *string   `json:"publishedDate"`
+}
+
+type searxResponse struct {
+	Query               string        `json:"query"`
+	NumberOfResults     int           `json:"number_of_results"`
+	Results             []searxResult `json:"results"`
+	Answers             []string      `json:"answers"`
+	Corrections         []string      `json:"corrections"`
+	Infoboxes           []string      `json:"infoboxes"`
+	Suggestions         []string      `json:"suggestions"`
+	UnresponsiveEngines []string      `json:"unresponsive_engines"`
+}
+
+// serveSearxng handles /search for GET and POST, as HTML or SearXNG-style JSON.
+func (h *handler) serveSearxng(w http.ResponseWriter, r *http.Request) {
+	params, status, msg := searchParams(r)
+	if status != 0 {
+		http.Error(w, msg, status)
+		return
+	}
+	format := formatHTML
+	if f := params[paramFormat]; len(f) > 1 {
+		http.Error(w, "unsupported format", http.StatusBadRequest)
+		return
+	} else if len(f) == 1 {
+		switch f[0] {
+		case "", formatHTML:
+		case formatJSON:
+			format = formatJSON
+		default:
+			http.Error(w, "unsupported format", http.StatusBadRequest)
+			return
+		}
+	}
+	asJSON := format == formatJSON
+
+	q, ok := searxQuery(params)
+	if !ok {
+		if asJSON {
+			jsonError(w, http.StatusBadRequest, errBadParams)
+		} else {
+			render(w, http.StatusBadRequest, "search", searchView{Notice: "Tham số tìm kiếm không hợp lệ. Số trang phải từ 1 đến 50."})
+		}
+		return
+	}
+	if !asJSON {
+		h.serveHTML(w, r, q)
+		return
+	}
+	if h.find == nil {
+		jsonError(w, http.StatusServiceUnavailable, errUnavailable)
+		return
+	}
+	if strings.TrimSpace(q.Text) == "" {
+		jsonError(w, http.StatusBadRequest, errEmptyQuery)
+		return
+	}
+	page, out := h.execute(r.Context(), q)
+	switch out {
+	case outcomeCanceled:
+	case outcomeBusy:
+		w.Header().Set("Retry-After", "1")
+		jsonError(w, http.StatusServiceUnavailable, errBusy)
+	case outcomeInvalid:
+		jsonError(w, http.StatusBadRequest, errBadParams)
+	case outcomeTimeout:
+		jsonError(w, http.StatusGatewayTimeout, errTimeout)
+	case outcomeFailed:
+		jsonError(w, http.StatusServiceUnavailable, errFailed)
+	default:
+		body, err := marshalSearx(q, page)
+		if err != nil {
+			jsonError(w, http.StatusServiceUnavailable, errFailed)
+			return
+		}
+		writeJSON(w, http.StatusOK, body)
+	}
+}
+
+// searchParams merges body and URL parameters; body values win per key, as in SearXNG.
+func searchParams(r *http.Request) (url.Values, int, string) {
+	params, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, http.StatusBadRequest, "invalid query string"
+	}
+	if r.Method != http.MethodPost {
+		return params, 0, ""
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxRawQuery+1))
+	if err != nil {
+		return nil, http.StatusBadRequest, "cannot read request body"
+	}
+	if len(body) > maxRawQuery {
+		return nil, http.StatusRequestEntityTooLarge, "request body too large"
+	}
+	if len(body) == 0 {
+		return params, 0, ""
+	}
+	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/x-www-form-urlencoded" {
+		return nil, http.StatusUnsupportedMediaType, "unsupported content type"
+	}
+	form, err := url.ParseQuery(string(body))
+	if err != nil {
+		return nil, http.StatusBadRequest, "invalid form body"
+	}
+	for k, v := range params {
+		if _, ok := form[k]; !ok {
+			form[k] = v
+		}
+	}
+	return form, 0, ""
+}
+
+func searxQuery(params url.Values) (search.Query, bool) {
+	q := search.Query{Page: 1}
+	if v := params[paramQuery]; len(v) > 1 || (len(v) == 1 && !validParam(v[0])) {
+		return search.Query{}, false
+	} else if len(v) == 1 {
+		q.Text = v[0]
+	}
+	if v := params[paramPageno]; len(v) > 1 {
+		return search.Query{}, false
+	} else if len(v) == 1 {
+		page, ok := parsePageNumber(v[0])
+		if !ok {
+			return search.Query{}, false
+		}
+		q.Page = page
+	}
+	return q, true
+}
+
+func marshalSearx(q search.Query, page search.Page) ([]byte, error) {
+	resp := searxResponse{
+		Query:               q.Text,
+		NumberOfResults:     len(page.Results),
+		Results:             make([]searxResult, 0, len(page.Results)),
+		Answers:             []string{},
+		Corrections:         []string{},
+		Infoboxes:           []string{},
+		Suggestions:         []string{},
+		UnresponsiveEngines: []string{},
+	}
+	for i, res := range page.Results {
+		u, err := url.Parse(res.URL)
+		if err != nil {
+			return nil, err
+		}
+		pos := (q.Page-1)*search.PageSize + i + 1
+		resp.Results = append(resp.Results, searxResult{
+			URL:           res.URL,
+			Title:         res.Title,
+			Content:       res.SnippetText(),
+			Engine:        res.SourceID,
+			Engines:       []string{res.SourceID},
+			Score:         1 / float64(pos),
+			Category:      "general",
+			ParsedURL:     [6]string{u.Scheme, u.Host, u.EscapedPath(), "", u.RawQuery, ""},
+			Positions:     []int{pos},
+			PublishedDate: nil,
+		})
+	}
+	return json.Marshal(resp)
+}
+
+func jsonError(w http.ResponseWriter, status int, msg string) {
+	body, _ := json.Marshal(map[string]string{"error": msg})
+	writeJSON(w, status, body)
+}
+
+func writeJSON(w http.ResponseWriter, status int, body []byte) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write(append(body, '\n'))
 }
 
 func pageURL(q search.Query, page int) string {

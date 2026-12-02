@@ -2,11 +2,13 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -418,4 +420,412 @@ func textContent(n *html.Node) string {
 		b.WriteString(textContent(c))
 	}
 	return b.String()
+}
+
+const (
+	searchDucJSON = "/search?q=duc+me&format=json"
+	searchXJSON   = "/search?q=x&format=json"
+	formMediaType = "application/x-www-form-urlencoded"
+)
+
+// wantJSON checks status and JSON content type, then decodes the body.
+func wantJSON(t *testing.T, w *httptest.ResponseRecorder, status int) map[string]any {
+	t.Helper()
+	wantStatus(t, w, status)
+	if !strings.HasPrefix(w.Header().Get("Content-Type"), "application/json") {
+		t.Fatalf("Content-Type = %q, want application/json", w.Header().Get("Content-Type"))
+	}
+	var body map[string]any
+	err := json.Unmarshal(w.Body.Bytes(), &body)
+	if err != nil {
+		t.Fatalf("invalid JSON body: %v: %s", err, w.Body)
+	}
+	return body
+}
+
+func wantJSONError(t *testing.T, w *httptest.ResponseRecorder, status int) {
+	t.Helper()
+	body := wantJSON(t, w, status)
+	if msg, _ := body["error"].(string); msg == "" {
+		t.Fatalf("missing error message: %s", w.Body)
+	}
+}
+
+func resultList(t *testing.T, body map[string]any) []map[string]any {
+	t.Helper()
+	raw, _ := body["results"].([]any)
+	out := make([]map[string]any, 0, len(raw))
+	for _, r := range raw {
+		m, ok := r.(map[string]any)
+		if !ok {
+			t.Fatalf("result is %T, want object", r)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func wantField(t *testing.T, obj map[string]any, key string, want any) {
+	t.Helper()
+	if got := obj[key]; !reflect.DeepEqual(got, want) {
+		t.Errorf("%s = %#v, want %#v", key, got, want)
+	}
+}
+
+func hasKey(obj map[string]any, key string) bool {
+	_, ok := obj[key]
+	return ok
+}
+
+func postSearch(h http.Handler, target, body, contentType string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+	if contentType != "" {
+		r.Header.Set("Content-Type", contentType)
+	}
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestSearchJSONShape(t *testing.T) {
+	h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+		return search.Page{Page: 1, Results: []search.Result{
+			{
+				SourceID: "dieuca", URL: "https://dieuca.example/2024/01/a.html?x=1", Title: "Bài một",
+				Snippet: []search.SnippetPart{{Text: "Con "}, {Text: "duc", Match: true}, {Text: " mẹ"}},
+			},
+			{SourceID: "dieuca", URL: "https://dieuca.example/b", Title: "Bài hai", Snippet: []search.SnippetPart{{Text: "Lời ca"}}},
+		}}, nil
+	}, snapshot.Metadata{})
+	w := get(h, searchDucJSON)
+	body := wantJSON(t, w, http.StatusOK)
+	for _, raw := range []string{`"answers":[]`, `"corrections":[]`, `"infoboxes":[]`, `"suggestions":[]`, `"unresponsive_engines":[]`} {
+		if !strings.Contains(w.Body.String(), raw) {
+			t.Errorf("body missing %s", raw)
+		}
+	}
+	wantField(t, body, "query", "duc me")
+	wantField(t, body, "number_of_results", 2.0)
+	results := resultList(t, body)
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want 2", len(results))
+	}
+	r0 := results[0]
+	wantField(t, r0, "url", "https://dieuca.example/2024/01/a.html?x=1")
+	wantField(t, r0, "title", "Bài một")
+	wantField(t, r0, "content", "Con duc mẹ")
+	wantField(t, r0, "engine", "dieuca")
+	wantField(t, r0, "engines", []any{"dieuca"})
+	wantField(t, r0, "category", "general")
+	wantField(t, r0, "score", 1.0)
+	wantField(t, r0, "positions", []any{1.0})
+	wantField(t, r0, "parsed_url", []any{"https", "dieuca.example", "/2024/01/a.html", "", "x=1", ""})
+	if !hasKey(r0, "publishedDate") {
+		t.Error("missing publishedDate key")
+	}
+	wantField(t, r0, "publishedDate", nil)
+	wantField(t, results[1], "score", 0.5)
+	wantField(t, results[1], "positions", []any{2.0})
+}
+
+func TestSearchJSONPageNumberGivesAbsolutePositions(t *testing.T) {
+	var got search.Query
+	h := newHandler(func(_ context.Context, q search.Query) (search.Page, error) {
+		got = q
+		return search.Page{Page: 3, Results: []search.Result{{SourceID: "dieuca", URL: "https://dieuca.example/c", Title: "Bài ba"}}}, nil
+	}, snapshot.Metadata{})
+	body := wantJSON(t, get(h, "/search?q=x&pageno=3&format=json"), http.StatusOK)
+	if got != (search.Query{Text: "x", Page: 3}) {
+		t.Fatalf("backend got %+v", got)
+	}
+	results := resultList(t, body)
+	if len(results) != 1 {
+		t.Fatalf("got %d results, want 1", len(results))
+	}
+	wantField(t, results[0], "positions", []any{41.0})
+	wantField(t, results[0], "score", 1/41.0)
+}
+
+func TestSearchJSONIgnoresUnknownParams(t *testing.T) {
+	var got search.Query
+	h := newHandler(func(_ context.Context, q search.Query) (search.Page, error) {
+		got = q
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	wantJSON(t, get(h, "/search?q=x&format=json&source=a&category=b&page=7&language=vi&engines=foo"), http.StatusOK)
+	if got != (search.Query{Text: "x", Page: 1}) {
+		t.Fatalf("backend got %+v, want only text and page", got)
+	}
+}
+
+func TestSearchJSONNoResults(t *testing.T) {
+	h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	w := get(h, searchXJSON)
+	wantJSON(t, w, http.StatusOK)
+	for _, raw := range []string{`"results":[]`, `"number_of_results":0`} {
+		if !strings.Contains(w.Body.String(), raw) {
+			t.Errorf("body missing %s: %s", raw, w.Body)
+		}
+	}
+}
+
+func TestSearchPOSTForm(t *testing.T) {
+	var got search.Query
+	h := newHandler(func(_ context.Context, q search.Query) (search.Page, error) {
+		got = q
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	wantJSON(t, postSearch(h, searchPath+"?format=json", "q=duc+me&pageno=2&format=json", formMediaType+"; charset=utf-8"), http.StatusOK)
+	if got != (search.Query{Text: "duc me", Page: 2}) {
+		t.Fatalf("backend got %+v", got)
+	}
+	got = search.Query{}
+	wantJSON(t, postSearch(h, "/search?q=url&format=json", "q=body", formMediaType), http.StatusOK)
+	if got.Text != "body" {
+		t.Fatalf("body did not win over URL: backend got %+v", got)
+	}
+}
+
+func TestSearchPOSTRejectsBadBody(t *testing.T) {
+	var calls int
+	h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+		calls++
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	for _, tt := range []struct {
+		name, contentType, body string
+		status                  int
+	}{
+		{"json content type", "application/json", `{"q":"x"}`, http.StatusUnsupportedMediaType},
+		{"no content type", "", "q=x", http.StatusUnsupportedMediaType},
+		{"oversized form", formMediaType, "q=" + strings.Repeat("a", 5000), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wantStatus(t, postSearch(h, searchPath+"?format=json", tt.body, tt.contentType), tt.status)
+		})
+	}
+	if calls != 0 {
+		t.Fatalf("backend called %d times for rejected bodies", calls)
+	}
+}
+
+func TestSearchRejectsOtherMethods(t *testing.T) {
+	h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+		t.Error("backend called for PUT")
+		return search.Page{}, nil
+	}, snapshot.Metadata{})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPut, searchXJSON, nil))
+	wantStatus(t, w, http.StatusMethodNotAllowed)
+	if w.Header().Get("Allow") != "GET, POST" {
+		t.Fatalf("Allow = %q, want GET, POST", w.Header().Get("Allow"))
+	}
+}
+
+func TestSearchHTMLFallback(t *testing.T) {
+	var got search.Query
+	h := newHandler(func(_ context.Context, q search.Query) (search.Page, error) {
+		got = q
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	for _, target := range []string{"/search?q=duc+me", "/search?q=duc+me&format=html"} {
+		t.Run(target, func(t *testing.T) {
+			got = search.Query{}
+			w := get(h, target)
+			wantStatus(t, w, http.StatusOK)
+			if w.Header().Get("Content-Type") != "text/html; charset=utf-8" {
+				t.Fatalf("Content-Type = %q", w.Header().Get("Content-Type"))
+			}
+			if got != (search.Query{Text: "duc me", Page: 1}) {
+				t.Fatalf("backend got %+v", got)
+			}
+		})
+	}
+
+	h2 := newHandler(func(_ context.Context, q search.Query) (search.Page, error) {
+		got = q
+		return search.Page{Page: 2}, nil
+	}, snapshot.Metadata{})
+	w := get(h2, "/search?q=duc+me&pageno=2")
+	wantStatus(t, w, http.StatusOK)
+	if got != (search.Query{Text: "duc me", Page: 2}) {
+		t.Fatalf("backend got %+v", got)
+	}
+	var found bool
+	inspectHTML(t, w, "", func(n *html.Node) {
+		if n.Data != "a" || attr(n, "rel") != "prev" {
+			return
+		}
+		found = true
+		u, err := url.Parse(attr(n, "href"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.Path != "/" || u.Query().Get("q") != "duc me" || u.Query().Get("page") != "1" {
+			t.Errorf("prev link = %q, want local / with q and page=1", attr(n, "href"))
+		}
+	})
+	if !found {
+		t.Error("missing prev link")
+	}
+}
+
+func TestSearchJSONRejectsBadParams(t *testing.T) {
+	var calls int
+	h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+		calls++
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	for _, target := range []string{
+		"/search?format=json",
+		"/search?q=+++&format=json",
+		"/search?q=x&pageno=0&format=json",
+		"/search?q=x&pageno=51&format=json",
+		"/search?q=x&pageno=-1&format=json",
+		"/search?q=x&pageno=1a&format=json",
+		"/search?q=a&q=b&format=json",
+		"/search?q=x&pageno=1&pageno=2&format=json",
+		"/search?q=%01&format=json",
+	} {
+		t.Run(target, func(t *testing.T) {
+			wantJSONError(t, get(h, target), http.StatusBadRequest)
+		})
+	}
+	for _, target := range []string{"/search?q=x&format=csv", "/search?q=x&format=json&format=json"} {
+		t.Run(target, func(t *testing.T) {
+			w := get(h, target)
+			wantStatus(t, w, http.StatusBadRequest)
+			if !strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") {
+				t.Fatalf("Content-Type = %q, want text/plain", w.Header().Get("Content-Type"))
+			}
+		})
+	}
+	if calls != 0 {
+		t.Fatalf("backend called %d times for rejected parameters", calls)
+	}
+}
+
+func TestSearchJSONBackendOutcomes(t *testing.T) {
+	t.Run("invalid query", func(t *testing.T) {
+		h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+			return search.Page{}, search.ErrInvalidQuery
+		}, snapshot.Metadata{})
+		wantJSONError(t, get(h, searchDucJSON), http.StatusBadRequest)
+	})
+	t.Run("backend failure hides error text", func(t *testing.T) {
+		h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+			return search.Page{}, errors.New("boom")
+		}, snapshot.Metadata{})
+		w := get(h, searchDucJSON)
+		wantJSONError(t, w, http.StatusServiceUnavailable)
+		if strings.Contains(w.Body.String(), "boom") {
+			t.Fatalf("error text leaked: %s", w.Body)
+		}
+	})
+	t.Run("timeout", func(t *testing.T) {
+		h := newHandler(func(ctx context.Context, _ search.Query) (search.Page, error) {
+			<-ctx.Done()
+			return search.Page{}, ctx.Err()
+		}, snapshot.Metadata{})
+		wantJSONError(t, get(h, searchDucJSON), http.StatusGatewayTimeout)
+	})
+	t.Run("nil index", func(t *testing.T) {
+		wantJSONError(t, get(New(nil), searchXJSON), http.StatusServiceUnavailable)
+	})
+}
+
+func TestSearchJSONOverloadDoesNotQueue(t *testing.T) {
+	entered := make(chan struct{}, 5)
+	release := make(chan struct{})
+	h := newHandler(func(_ context.Context, _ search.Query) (search.Page, error) {
+		entered <- struct{}{}
+		<-release
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	var workers [4]chan struct{}
+	for i := range workers {
+		workers[i] = make(chan struct{})
+		go func() {
+			defer close(workers[i])
+			get(h, searchDucJSON)
+		}()
+	}
+	defer func() {
+		// Release and join workers even if an assertion fails.
+		close(release)
+		for _, done := range workers {
+			<-done
+		}
+	}()
+	for range workers {
+		select {
+		case <-entered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("four search requests did not reach the backend")
+		}
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- get(h, "/search?q=fifth&format=json") }()
+	select {
+	case w := <-done:
+		wantJSONError(t, w, http.StatusServiceUnavailable)
+		if w.Header().Get("Retry-After") != "1" {
+			t.Fatalf("missing Retry-After: %v", w.Header())
+		}
+	case <-entered:
+		t.Fatal("fifth request reached the backend")
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("fifth request waited instead of being rejected promptly")
+	}
+}
+
+func TestSearchJSONFixtureIndex(t *testing.T) {
+	reader, h := fixtureHandler(t, nil)
+	origin := reader.Metadata().SourceOrigins[config.SyntheticSourceID]
+	originURL, err := url.Parse(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fullLyrics = "Khổ 1 Con treo mảnh trăng nhỏ Trên nhánh lá vừa mưa Điệp khúc Xin Mẹ hong giùm ánh bạc Cho khu vườn bớt thưa"
+	w := get(h, searchDucJSON)
+	body := wantJSON(t, w, http.StatusOK)
+	if strings.Contains(w.Body.String(), fullLyrics) {
+		t.Error("full lyrics leaked into JSON result")
+	}
+	var found bool
+	for _, r := range resultList(t, body) {
+		if r["title"] != "Mảnh Trăng Dành Đức Mẹ" {
+			continue
+		}
+		found = true
+		wantField(t, r, "url", origin+"/hymns/manh-trang")
+		wantField(t, r, "engine", config.SyntheticSourceID)
+		content, _ := r["content"].(string)
+		if !strings.Contains(content, "Con treo mảnh trăng nhỏ") || strings.ContainsAny(content, "\x01\x02") {
+			t.Errorf("content = %q", content)
+		}
+		parsed, _ := r["parsed_url"].([]any)
+		if len(parsed) != 6 || parsed[1] != originURL.Host {
+			t.Errorf("parsed_url = %v, want host %s", parsed, originURL.Host)
+		}
+	}
+	if !found {
+		t.Fatal("no result titled Mảnh Trăng Dành Đức Mẹ")
+	}
+}
+
+func TestSearchPOSTEmptyBodyWithoutContentType(t *testing.T) {
+	var got search.Query
+	h := newHandler(func(_ context.Context, q search.Query) (search.Page, error) {
+		got = q
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, searchXJSON, nil))
+	wantJSON(t, w, http.StatusOK)
+	if got != (search.Query{Text: "x", Page: 1}) {
+		t.Fatalf("backend got %+v", got)
+	}
 }
