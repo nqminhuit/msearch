@@ -314,9 +314,8 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 	}
 	seed := state.URLSeed{SourceID: s.ID, URL: link, Kind: kind, DiscoveredAt: now, NextFetchAt: now}
 	if kind == state.URLKindHymn && !updated.IsZero() && !updated.After(now.Add(time.Hour)) {
-		// Future hints within the skew are clamped to the feed fetch time, so a refetch outdates them.
 		// Rounding up keeps a sub-second edit newer than a fetch in the same second.
-		seed.ListedUpdatedAt, seed.ListedSeenAt = roundUpSecond(minTime(updated, now)), now
+		seed.ListedUpdatedAt, seed.ListedSeenAt = roundUpSecond(updated), now
 	}
 	id, err := r.store.QueueURL(ctx, seed)
 	if errors.Is(err, state.ErrURLConflict) {
