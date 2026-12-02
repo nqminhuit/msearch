@@ -12,10 +12,10 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T3 | Discovery parsers with no network access | merged (438f977) | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | done |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | merged (9fe56d7) | [#6](https://github.com/nqminhuit/msearch/pull/6) | – | done |
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
-| T8 | SearXNG-compatible `/search` returning JSON | draft PR open, chacea writing tests | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | tests, review, merge |
-| T5a | `hymncrawl` live crawl loop, resume, caps | starting | – | – | plan |
+| T8 | SearXNG-compatible `/search` returning JSON | ready for review, 2 rounds passed, CI green on 12997fb | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | minh confirms merge in T8 pane |
+| T5a | `hymncrawl` live crawl loop, resume, caps | draft PR, stacea fixing robots-expiry pacing bug | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | spacing → 5 s (minh), then chacea, review |
 | T5b | Skip unchanged pages (feed `updated` time, conditional GET) | waiting on T5a | – | T5a merged | start when T5a merges |
-| T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | waiting on minh | – | SearXNG not found on this machine; minh to approve scope (network as README placeholder) | start once minh approves |
+| T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | starting | – | – | plan |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b, T8 | – | T5b and T8 merged; minh approves live fetches | – |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
@@ -29,6 +29,7 @@ Overlaps (soft):
 - T6 heads-ups: SchemaVersion 2 means `search.Open` rejects old `search.sqlite`, so rebuild the index before serving (T10 makes it SchemaVersion 3). `snippet()` likely runs for every matching row before `ORDER BY bm25 LIMIT`; T7's trial must time a common-word query, and if it nears the 1 s timeout, rank top-N rowids in a subquery first.
 - T10 plan (for T8): snapshot SchemaVersion 3, `Metadata().SourceOrigins map[id]origin` replaces `SourceOrigin`; each result is checked against its own source's origin; `/about` lists all sources. Mode matrix: synthetic id → `.invalid` + synthetic/metadata-only; web ids → real HTTPS + metadata-only/text.
 - T4 API (for T5a): `extract.Extract(r, src.Content, src.Exclude) (Page{Title, Text, Fallback}, error)`; `extract.Version` = `"generic-v1"` for ParserVersion; errors `ErrNoTitle`, `ErrTooLarge` (over 2 MiB); input must be UTF-8; `Fallback` means `content` matched nothing.
+- T5a plan: `internal/crawl/live.go` `RunLive`; `-max-requests` (default 60), `-max-duration` (default 15m); per-host day cap = max(100, max-requests); robots policy with TTL < 1 h reused in memory for 1 h (reverses the no-store one-page assertion); XML cap 50 MiB in fetcher and T3 parser; non-UTF-8 bodies converted via `x/net/html/charset`; origin mismatch only warns; no migration. minh decided: spacing 5 s + up to 3 s jitter (~half a day for ~8k pages); robots TTL-0 reuse for 1 h approved.
 - T2 API (for T4, T5a): `config.Selector{Kind, Name}`, `config.ParseSelector`, `Selector.Matches(*html.Node)`, `Source.Content`/`.Exclude []Selector`, `Source.Follow`/`.Pages *regexp.Regexp`, `Source.Seeds`, `Source.Sitemaps == config.SitemapsRobots`, `Source.UserAgent`.
 - T5a: a robots response that still gets TTL 0 (`no-cache`, `max-age=0`, `Expires` ≤ `Date`) authorizes only one page per run (2nd fetch → "URL already attempted in this run"). Only truongca's `Age` header is known; other headers need a live check (minh's call).
 - T3 notes for T5a: links are kept only when scheme+host equal the document URL (a feed with `http://`/`www.` variants gives empty `Pages` and high `Skipped`: origin mismatch, not an empty feed); XML results are not filtered by `LinkRules`, so apply `Classify` to sitemap/feed entries; the fetcher's `parseTarget` rejects some URLs `discoverLink` accepts (encoded delimiters, raw query chars) but never rewrites them.
