@@ -22,6 +22,7 @@ const (
 	inputLimit = 2 << 20
 	titleTag   = "<title>t</title>"
 	stubTitle  = "t"
+	titleRule  = "h1 strong"
 
 	dieucaTitle  = "Bài Ca Thử Nghiệm – Nhạc Sĩ Giả"
 	dieucaSite   = "Điệu Ca Mẫu"
@@ -29,8 +30,9 @@ const (
 	dieucaLyrics = "Câu một của đoạn đầu tiên\nCâu hai vang lên khẽ khàng\n\nĐiệp khúc: hát mừng ngày mới\nLòng con xin dâng lời ca"
 	dieucaBody   = dieucaTitle + para + dieucaLyrics + para + dieucaShare
 
-	truongcaTitle = "Lời Ngợi Khen Giả Định"
-	truongcaBody  = truongcaTitle + para + "Tên Giả Định" + para + "Tải về" + para + "Lời lyrics" + para +
+	truongcaTitle    = "Sheet Lời Ngợi Khen Giả Định PDF (Tên Giả Định), hợp âm"
+	truongcaRuleName = "Lời Ngợi Khen Giả Định"
+	truongcaBody     = truongcaTitle + para + "Tên Giả Định" + para + "Tải về" + para + "Lời lyrics" + para +
 		"Ngợi khen Chúa trong ngày mới\nMuôn tiếng hát vang lên" + para +
 		"Xin cho con luôn bước theo\nĐường ngay chính bình an"
 )
@@ -41,11 +43,14 @@ type extractCase struct {
 	html         string
 	content      []string
 	exclude      []string
-	titleOnly    bool // only Title is asserted, for pages whose body text is not the point
+	titleOnly    bool     // only Title is asserted, for pages whose body text is not the point
+	title        []string // per-source title rules, e.g. "h1 strong"
 	wantTitle    string
 	wantText     string
 	wantFallback bool
-	wantErr      error
+	// wantTitleFallback: title rules were given but none matched, so Title is the default h1 or <title>.
+	wantTitleFallback bool
+	wantErr           error
 }
 
 func sel(t *testing.T, s string) config.Selector {
@@ -75,6 +80,19 @@ func fixture(t *testing.T, name string) io.Reader {
 	return strings.NewReader(string(b))
 }
 
+func paths(t *testing.T, ss ...string) []config.SelectorPath {
+	t.Helper()
+	out := make([]config.SelectorPath, 0, len(ss))
+	for _, s := range ss {
+		p, err := config.ParseSelectorPath(s)
+		if err != nil {
+			t.Fatalf("ParseSelectorPath(%q): %v", s, err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
 func runCases(t *testing.T, cases []extractCase) {
 	t.Helper()
 	for _, c := range cases {
@@ -83,7 +101,7 @@ func runCases(t *testing.T, cases []extractCase) {
 			if c.fixture != "" {
 				r = fixture(t, c.fixture)
 			}
-			got, err := extract.Extract(r, sels(t, c.content...), sels(t, c.exclude...))
+			got, err := extract.Extract(r, sels(t, c.content...), sels(t, c.exclude...), paths(t, c.title...))
 			if !errors.Is(err, c.wantErr) {
 				t.Fatalf("Extract() error = %v; want %v", err, c.wantErr)
 			}
@@ -92,6 +110,9 @@ func runCases(t *testing.T, cases []extractCase) {
 			}
 			if got.Title != c.wantTitle {
 				t.Errorf("Title = %q; want %q", got.Title, c.wantTitle)
+			}
+			if got.TitleFallback != c.wantTitleFallback {
+				t.Errorf("TitleFallback = %v; want %v", got.TitleFallback, c.wantTitleFallback)
 			}
 			if c.titleOnly {
 				return
@@ -152,7 +173,7 @@ func TestExtractTruongcaPage(t *testing.T) {
 			fixture:   truongcaFixture,
 			exclude:   []string{".links"},
 			wantTitle: truongcaTitle,
-			wantText:  "Lời Ngợi Khen Giả Định\n\nTên Giả Định\n\nLời lyrics\n\nNgợi khen Chúa trong ngày mới\nMuôn tiếng hát vang lên\n\nXin cho con luôn bước theo\nĐường ngay chính bình an",
+			wantText:  "Sheet Lời Ngợi Khen Giả Định PDF (Tên Giả Định), hợp âm\n\nTên Giả Định\n\nLời lyrics\n\nNgợi khen Chúa trong ngày mới\nMuôn tiếng hát vang lên\n\nXin cho con luôn bước theo\nĐường ngay chính bình an",
 		},
 		{
 			name:         "missing content selector falls back to body",
@@ -167,7 +188,70 @@ func TestExtractTruongcaPage(t *testing.T) {
 			fixture:   truongcaFixture,
 			exclude:   []string{"#x", "i"},
 			wantTitle: truongcaTitle,
-			wantText:  "Lời Ngợi Khen Giả Định\n\nTải về\n\nLời lyrics\n\nNgợi khen Chúa trong ngày mới\nMuôn tiếng hát vang lên\n\nXin cho con luôn bước theo\nĐường ngay chính bình an",
+			wantText:  "Sheet Lời Ngợi Khen Giả Định PDF (Tên Giả Định), hợp âm\n\nTải về\n\nLời lyrics\n\nNgợi khen Chúa trong ngày mới\nMuôn tiếng hát vang lên\n\nXin cho con luôn bước theo\nĐường ngay chính bình an",
+		},
+	})
+}
+
+func TestExtractTitleRules(t *testing.T) {
+	runCases(t, []extractCase{
+		{
+			name:      "strong inside the h1 is the title",
+			fixture:   truongcaFixture,
+			title:     []string{titleRule},
+			wantTitle: truongcaRuleName,
+			wantText:  truongcaBody,
+		},
+		{
+			name:      "no composer and piano suffix",
+			html:      `<h1 class="downloadtitle">Sheet <strong>Bài A</strong> PDF, hợp âm Piano</h1>`,
+			title:     []string{titleRule},
+			wantTitle: "Bài A",
+			titleOnly: true,
+		},
+		{
+			name:      "first rule without a match uses the next rule",
+			fixture:   truongcaFixture,
+			title:     []string{".missing b", titleRule},
+			wantTitle: truongcaRuleName,
+			wantText:  truongcaBody,
+		},
+		{
+			name:              "rules miss and the h1 is the fallback",
+			fixture:           truongcaFixture,
+			title:             []string{"h2 strong"},
+			wantTitle:         truongcaTitle,
+			wantTitleFallback: true,
+			wantText:          truongcaBody,
+		},
+		{
+			name:      "blank first match does not stop the search",
+			html:      "<h1><strong> </strong></h1><h1><strong>Thật</strong></h1>",
+			title:     []string{titleRule},
+			wantTitle: "Thật",
+			titleOnly: true,
+		},
+		{
+			name:      "match inside an excluded ancestor is ignored",
+			html:      `<div class="ads"><h1><strong>Quảng cáo</strong></h1></div><h1><strong>Bài</strong></h1>`,
+			exclude:   []string{".ads"},
+			title:     []string{titleRule},
+			wantTitle: "Bài",
+			titleOnly: true,
+		},
+		{
+			name:              "rules miss and <title> is the fallback",
+			html:              "<title>Tựa</title><p>x</p>",
+			title:             []string{titleRule},
+			wantTitle:         "Tựa",
+			wantTitleFallback: true,
+			titleOnly:         true,
+		},
+		{
+			name:    "rules miss and no title anywhere",
+			html:    "<p>only text</p>",
+			title:   []string{titleRule},
+			wantErr: extract.ErrNoTitle,
 		},
 	})
 }
@@ -254,7 +338,7 @@ func TestExtractText(t *testing.T) {
 }
 
 func TestExtractInvalidUTF8AndNUL(t *testing.T) {
-	got, err := extract.Extract(strings.NewReader("<title>t</title><p>a\xffb\x00c</p>"), nil, nil)
+	got, err := extract.Extract(strings.NewReader("<title>t</title><p>a\xffb\x00c</p>"), nil, nil, nil)
 	if err != nil {
 		t.Fatalf("Extract() error = %v; want nil", err)
 	}
@@ -295,7 +379,7 @@ func TestExtractInputLimit(t *testing.T) {
 func TestExtractReadError(t *testing.T) {
 	errBoom := errors.New("boom")
 	r := io.MultiReader(strings.NewReader("<p>"), iotest.ErrReader(errBoom))
-	_, err := extract.Extract(r, nil, nil)
+	_, err := extract.Extract(r, nil, nil, nil)
 	if !errors.Is(err, errBoom) {
 		t.Fatalf("Extract() error = %v; want it to wrap %v", err, errBoom)
 	}

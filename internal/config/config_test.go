@@ -278,6 +278,10 @@ func TestLoadRejectsInvalidWebSources(t *testing.T) {
 		{"pages null", editWeb(t, wPages, `"pages":null`)},
 		{"content null", editWeb(t, wContent, `"content":null`)},
 		{"exclude null", editWeb(t, wExclude, `"exclude":null`)},
+		{"title null", editWeb(t, wExclude, wExclude+`,"title":null`)},
+		{"title bad step", editWeb(t, wExclude, wExclude+`,"title":["h1 >strong"]`)},
+		{"title repeated", editWeb(t, wExclude, wExclude+`,"title":["h1 strong","h1 strong"]`)},
+		{"title over limit", editWeb(t, wExclude, wExclude+`,"title":[`+numbered(`".c%d"`, 33)+`]`)},
 
 		{"unknown field", editWeb(t, `"id":"dieuca"`, `"extra":1,"id":"dieuca"`)},
 		{"case alias field", editWeb(t, `"user_agent"`, `"User_agent"`)},
@@ -349,6 +353,7 @@ func TestLoadRejectsSyntheticWithWebFields(t *testing.T) {
 		`"pages":"^/a"`,
 		`"content":["#x"]`,
 		`"exclude":["nav"]`,
+		`"title":["h1 strong"]`,
 	} {
 		t.Run(field, func(t *testing.T) {
 			input := withSources(strings.Replace(syntheticSource, "}", ","+field+"}", 1))
@@ -564,5 +569,47 @@ func TestValidSourceOrigin(t *testing.T) {
 		if got := config.ValidSourceOrigin(tc.id, tc.origin); got != tc.want {
 			t.Errorf("ValidSourceOrigin(%q, %q) = %t, want %t", tc.id, tc.origin, got, tc.want)
 		}
+	}
+}
+
+func TestLoadWebSourceTitle(t *testing.T) {
+	cfg, err := config.Load(strings.NewReader(withSources(editWeb(t, wExclude, wExclude+`,"title":["h1 strong",".downloadtitle strong"]`))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.Sources[0].Title
+	if len(got) != 2 || got[0].String() != titleRule || got[1].String() != ".downloadtitle strong" {
+		t.Fatalf("title = %v; want [%q, \".downloadtitle strong\"]", got, titleRule)
+	}
+}
+
+func TestLoadTitleErrorsNameField(t *testing.T) {
+	cases := map[string]struct{ input, want string }{
+		"null":       {editWeb(t, wExclude, wExclude+`,"title":null`), `"title"`},
+		"bad step":   {editWeb(t, wExclude, wExclude+`,"title":["h1 >strong"]`), `field "title"`},
+		"repeated":   {editWeb(t, wExclude, wExclude+`,"title":["h1 strong","h1 strong"]`), `title repeats selector "h1 strong"`},
+		"over limit": {editWeb(t, wExclude, wExclude+`,"title":[`+numbered(`".c%d"`, 33)+`]`), "title has more than 32 selectors"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := config.Load(strings.NewReader(withSources(tc.input)))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Load error = %v; want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSourceJSONOmitsTitleWhenUnset(t *testing.T) {
+	cfg, err := config.Load(strings.NewReader(withSources(webSource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(cfg.Sources[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"title"`) {
+		t.Fatalf("JSON = %s; want no title key when no title rules are set", data)
 	}
 }
