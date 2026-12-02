@@ -292,11 +292,59 @@ func TestLoadRejectsInvalidWebSources(t *testing.T) {
 	}
 }
 
+func TestLoadWebSourceWithOnlySitemapURLs(t *testing.T) {
+	input := editWeb(t, wSeeds+",", ``, wSitemaps+",", `"sitemap_urls":["https://dieuca.net/sitemap.xml"],`)
+	cfg, err := config.Load(strings.NewReader(withSources(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"https://dieuca.net/sitemap.xml"}
+	if got := cfg.Sources[0].SitemapURLs; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sitemap_urls = %q; want %q", got, want)
+	}
+}
+
+func TestLoadRejectsInvalidSitemapURLs(t *testing.T) {
+	withSitemapURLs := func(value string) string {
+		return editWeb(t, wUserAgent+",", wUserAgent+`,"sitemap_urls":`+value+",")
+	}
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"null", withSitemapURLs("null")},
+		{"other host", withSitemapURLs(`["https://other.net/sitemap.xml"]`)},
+		{"http scheme", withSitemapURLs(`["http://dieuca.net/sitemap.xml"]`)},
+		{"fragment", withSitemapURLs(`["https://dieuca.net/sitemap.xml#x"]`)},
+		{"uppercase host", withSitemapURLs(`["https://DIEUCA.net/sitemap.xml"]`)},
+		{"repeated", withSitemapURLs(`["https://dieuca.net/sitemap.xml","https://dieuca.net/sitemap.xml"]`)},
+		{"over limit", withSitemapURLs("[" + numbered(`"https://dieuca.net/sitemap%d.xml"`, 65) + "]")},
+		{"same as seed", editWeb(t, wUserAgent+",", wUserAgent+`,"sitemap_urls":["https://dieuca.net/"],`)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(strings.NewReader(withSources(tc.input)))
+			if err == nil || cfg.Sources != nil {
+				t.Fatalf("Load(%q) = %+v, %v; want zero config and error", tc.input, cfg, err)
+			}
+		})
+	}
+}
+
+func TestLoadRequiresSeedsSitemapsOrSitemapURLs(t *testing.T) {
+	input := editWeb(t, wSeeds+",", ``, wSitemaps+",", ``)
+	_, err := config.Load(strings.NewReader(withSources(input)))
+	if err == nil || !strings.Contains(err.Error(), "sitemap_urls") {
+		t.Fatalf("error = %v; want one naming sitemap_urls", err)
+	}
+}
+
 func TestLoadRejectsSyntheticWithWebFields(t *testing.T) {
 	for _, field := range []string{
 		`"user_agent":"msearch/0.1"`,
 		`"seeds":["https://synthetic.invalid/"]`,
 		`"sitemaps":"robots"`,
+		`"sitemap_urls":["https://synthetic.invalid/sitemap.xml"]`,
 		`"follow":"^/a"`,
 		`"pages":"^/a"`,
 		`"content":["#x"]`,
@@ -347,6 +395,41 @@ func TestSourceJSONStable(t *testing.T) {
 		!reflect.DeepEqual(orig.Seeds, reloaded.Seeds) || !reflect.DeepEqual(orig.Content, reloaded.Content) ||
 		!reflect.DeepEqual(orig.Exclude, reloaded.Exclude) {
 		t.Fatalf("round trip changed source:\n got %+v\nwant %+v", reloaded, orig)
+	}
+}
+
+func TestSourceJSONSitemapURLs(t *testing.T) {
+	const wantKey = `"sitemap_urls":["https://dieuca.net/sitemap.xml"]`
+	input := editWeb(t, wUserAgent+",", wUserAgent+`,"sitemap_urls":["https://dieuca.net/sitemap.xml"],`)
+	cfg, err := config.Load(strings.NewReader(withSources(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marshaled, err := json.Marshal(cfg.Sources[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(marshaled), wantKey) {
+		t.Fatalf("marshaled source %s lacks %s", marshaled, wantKey)
+	}
+	again, err := config.Load(strings.NewReader(withSources(string(marshaled))))
+	if err != nil {
+		t.Fatalf("reload of marshaled source: %v", err)
+	}
+	if got, want := again.Sources[0].SitemapURLs, cfg.Sources[0].SitemapURLs; !reflect.DeepEqual(got, want) {
+		t.Fatalf("reloaded sitemap_urls = %q; want %q", got, want)
+	}
+
+	plain, err := config.Load(strings.NewReader(withSources(webSource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	marshaled, err = json.Marshal(plain.Sources[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(marshaled), "sitemap_urls") {
+		t.Fatalf("source without sitemap_urls marshaled %s; want no key", marshaled)
 	}
 }
 

@@ -540,6 +540,77 @@ func TestLiveRobotsSitemapOnOtherHostWarns(t *testing.T) {
 	}
 }
 
+func TestLiveSitemapURLsFetchedWithoutRobotsSitemaps(t *testing.T) {
+	const (
+		sitemapPath = "/sitemap.xml"
+		sitemapPage = "/sitemap.xml?page=1"
+		xmlType     = "application/xml"
+		sitemapNS   = `xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`
+	)
+	w := &wire{}
+	updated := time.Now().UTC().Add(-24 * time.Hour).Truncate(time.Second)
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			robotsPath: respond(200, textPlain, "User-agent: *\nAllow: /\n"),
+			sitemapPath: respond(200, xmlType, `<?xml version="1.0" encoding="UTF-8"?><sitemapindex `+sitemapNS+
+				`><sitemap><loc>`+base+sitemapPage+`</loc></sitemap></sitemapindex>`),
+			sitemapPage: respond(200, xmlType, `<?xml version="1.0" encoding="UTF-8"?><urlset `+sitemapNS+
+				`><url><loc>`+base+hymnPrefix+`1</loc><lastmod>`+updated.Format(time.RFC3339)+`</lastmod></url></urlset>`),
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Bài một", "Lời ca một")),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	src := fixtureSource(base)
+	src.SitemapURLs = prefixed(base, sitemapPath)
+	sum := mustRun(t, s, liveConfig(src), opt)
+	if sum.Saved != 1 {
+		t.Fatalf("saved = %d, want 1", sum.Saved)
+	}
+	var got []string
+	for _, uri := range w.since(0) {
+		if uri != robotsPath {
+			got = append(got, uri)
+		}
+	}
+	if want := []string{sitemapPath, sitemapPage, hymnPrefix + "1"}; !slices.Equal(got, want) {
+		t.Fatalf("requests = %v, want %v", got, want)
+	}
+	if h := urlAt(t, s, base+hymnPrefix+"1"); !h.ListedUpdatedAt.Equal(updated) {
+		t.Fatalf("listed updated = %v, want %v", h.ListedUpdatedAt, updated)
+	}
+	wantOutcome(t, path, OutcomeDone)
+}
+
+func TestLiveSitemapURLOutsideScopeIsSkipped(t *testing.T) {
+	const outside = "https://other.invalid/sitemap.xml"
+	w := &wire{}
+	var logs bytes.Buffer
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Một", "Lời một")),
+		})
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	src := fixtureSource(base, hymnPrefix+"1")
+	src.SitemapURLs = []string{outside}
+	sum, err := runLive(t.Context(), s, liveConfig(src), slog.New(slog.NewTextHandler(&logs, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	if !strings.Contains(logs.String(), "sitemap URL is outside the source scope") {
+		t.Fatalf("logs = %s; want out-of-scope warning", logs.String())
+	}
+	if _, err := s.ReadURL(t.Context(), outside); err == nil {
+		t.Fatal("out-of-scope sitemap URL was queued")
+	}
+	if w.count(hymnPrefix+"1") != 1 || w.hymnHits() != 1 {
+		t.Fatalf("wire: %+v", w.uris)
+	}
+	wantOutcome(t, path, OutcomeDone)
+}
+
 func TestLiveRedirectedHymnIsStoredAtFinalURL(t *testing.T) {
 	w := &wire{}
 	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
