@@ -14,7 +14,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T4 | Generic extractor | merged (6548881) | [#5](https://github.com/nqminhuit/msearch/pull/5) | – | done |
 | T8 | SearXNG-compatible `/search` returning JSON | merged (aa14dcc) | [#7](https://github.com/nqminhuit/msearch/pull/7) | – | done |
 | T5a | `hymncrawl` live crawl loop, resume, caps | merged (5b4ce34) | [#8](https://github.com/nqminhuit/msearch/pull/8) | – | done |
-| T5b | Skip unchanged pages (feed `updated` time, conditional GET) | plan done, implementing on `t5b-skip-unchanged` (migration 0005) | – | – | stacea, then chacea, then PR |
+| T5b | Skip unchanged pages (feed `updated` time, conditional GET) | draft PR, code at cebbd60, chacea writing tests | [#10](https://github.com/nqminhuit/msearch/pull/10) | – | tests, review, merge |
 | T9 | Containerfile; `hymnserve` accepts an explicit non-loopback `-listen` | merged (24b800e) | [#9](https://github.com/nqminhuit/msearch/pull/9) | – | done; optional IPv4-only follow-up for `0.0.0.0` (binds dual-stack) if minh wants |
 | T7 | Real `sources.json`, README, trial of about 50 requests | waiting on T5b | – | T5b merged (T8 merged); minh approves live fetches | – |
 
