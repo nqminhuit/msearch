@@ -7,9 +7,9 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
 | T1 | Robots TTL counts from our own receipt; delete diagnostic tests | review approved locally, head de7f1e7 on `fix/robots-ttl-from-receipt` | – | – | open draft PR, check diff and CI, `gh pr ready` |
-| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | review approved locally (2 rounds), head 400fc68 on `feature/T6-fts5-snippets` | – | – | open draft PR, check diff and CI, `gh pr ready` |
-| T2 | Source config v2; owns the selector grammar (`config.Selector`) | review approved locally (2 rounds), CI green, head 8d9eec2 on `feature/T2-source-config-v2` | – | – | open draft PR, check diff and CI, `gh pr ready` |
-| T3 | Discovery parsers with no network access | review approved locally (2 rounds), CI green, head ccfdca3 on `t3-discovery-parsers` | – | – | open draft PR, check diff and CI, `gh pr ready` |
+| T6 | FTS5 `snippet()` with highlights, domain and source link in HTML results | ready for review, CI green, head 400fc68 | [#1](https://github.com/nqminhuit/msearch/pull/1) | – | minh reviews and merges |
+| T2 | Source config v2; owns the selector grammar (`config.Selector`) | ready for review, CI green, head 8d9eec2 | [#3](https://github.com/nqminhuit/msearch/pull/3) | – | minh reviews and merges (unblocks T10, T4) |
+| T3 | Discovery parsers with no network access | ready for review, CI green, head ccfdca3 | [#2](https://github.com/nqminhuit/msearch/pull/2) | – | minh reviews and merges |
 | T10 | Let real sources into the index: `lyric_mode` `text`, migration `0004`, multi-source snapshot | waiting on T2 | – | T2 merged | start when T2 merges |
 | T4 | Generic extractor | waiting on T2 | – | T2 merged | start when T2 merges |
 | T8 | SearXNG-compatible `/search` returning JSON | waiting on T6, T10 | – | T6 and T10 merged | start when both merge |
