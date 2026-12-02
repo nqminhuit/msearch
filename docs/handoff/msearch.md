@@ -19,7 +19,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T7 | Real `sources.json`, README, trial of about 50 requests | merged (ea5d3a5); robots no-final-newline fix, `sitemap_urls`, `config/sources.json` (truongca 7 categories, dieuca www + sitemap.xml), README live-crawl section; ~80 live requests | [#12](https://github.com/nqminhuit/msearch/pull/12) | – | done; minh runs the full crawl after T12 merges |
 | T11 | A newer feed/sitemap hint pulls a hymn's revisit forward (today a changed page waits up to 30 d) | merged (24ce826) | [#11](https://github.com/nqminhuit/msearch/pull/11) | – | done |
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | done |
-| T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | implementing on `t13-readme-v1` | – | – | review, PR, minh confirms merge |
+| T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | ready, 2 rounds approved, CI green | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | minh confirms merge in T13 pane |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
