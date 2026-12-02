@@ -7,6 +7,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -61,34 +62,86 @@ func diagnosticBody(resp *http.Response, limit int64, media string) ([]byte, err
 	return body, nil
 }
 
+// A freshness code identifies only the first failed check, never a header
+// value or parse error. The empty code means no freshness check failed.
+type diagnosticFreshnessCode string
+
+const (
+	diagnosticDateMissing      diagnosticFreshnessCode = "date-missing"
+	diagnosticDateDuplicate    diagnosticFreshnessCode = "date-duplicate"
+	diagnosticDateInvalid      diagnosticFreshnessCode = "date-invalid"
+	diagnosticClockReversed    diagnosticFreshnessCode = "clock-reversed"
+	diagnosticDateFuture       diagnosticFreshnessCode = "date-future"
+	diagnosticDateStale        diagnosticFreshnessCode = "date-stale"
+	diagnosticPragmaPresent    diagnosticFreshnessCode = "pragma-present"
+	diagnosticWarningPresent   diagnosticFreshnessCode = "warning-present"
+	diagnosticAgeNotZero       diagnosticFreshnessCode = "age-not-single-zero"
+	diagnosticVaryUnsupported  diagnosticFreshnessCode = "vary-unsupported"
+	diagnosticExpiresDuplicate diagnosticFreshnessCode = "expires-duplicate"
+	diagnosticExpiresInvalid   diagnosticFreshnessCode = "expires-invalid"
+	diagnosticExpiresOrder     diagnosticFreshnessCode = "expires-not-after-date"
+	diagnosticCacheDuplicate   diagnosticFreshnessCode = "cache-control-duplicate"
+	diagnosticCacheInvalid     diagnosticFreshnessCode = "cache-control-invalid"
+	diagnosticCacheNoCache     diagnosticFreshnessCode = "cache-control-no-cache"
+	diagnosticCacheNoStore     diagnosticFreshnessCode = "cache-control-no-store"
+	diagnosticCacheUnsupported diagnosticFreshnessCode = "cache-control-unsupported"
+	diagnosticCacheConflict    diagnosticFreshnessCode = "cache-control-conflict"
+	diagnosticMetadataExpired  diagnosticFreshnessCode = "metadata-expired"
+	diagnosticExpiryZero       diagnosticFreshnessCode = "expiry-zero"
+)
+
 // Accept only unambiguous freshness metadata. A positive Age would also
 // indicate a reused intermediary response; this run requires a fresh check.
-// No freshness information can extend the five-minute local limit.
-func diagnosticFreshness(h http.Header, began, received time.Time) time.Time {
-	date, err := http.ParseTime(singleHeader(h, "Date"))
-	elapsed := received.Sub(began)
-	if err != nil || elapsed < 0 || date.After(received) || !date.Add(diagnosticMaxAge).After(received) ||
-		len(h.Values("Pragma")) != 0 || len(h.Values("Warning")) != 0 {
-		return time.Time{}
+// No freshness information can extend the five-minute local limit. As before,
+// a zero expiry is the rejection sentinel.
+func diagnosticFreshness(h http.Header, began, received time.Time) (time.Time, diagnosticFreshnessCode) {
+	dates := h.Values("Date")
+	switch len(dates) {
+	case 0:
+		return time.Time{}, diagnosticDateMissing
+	case 1:
+	default:
+		return time.Time{}, diagnosticDateDuplicate
+	}
+	date, err := http.ParseTime(dates[0])
+	switch {
+	case err != nil:
+		return time.Time{}, diagnosticDateInvalid
+	case received.Sub(began) < 0:
+		return time.Time{}, diagnosticClockReversed
+	case date.After(received):
+		return time.Time{}, diagnosticDateFuture
+	case !date.Add(diagnosticMaxAge).After(received):
+		return time.Time{}, diagnosticDateStale
+	case len(h.Values("Pragma")) != 0:
+		return time.Time{}, diagnosticPragmaPresent
+	case len(h.Values("Warning")) != 0:
+		return time.Time{}, diagnosticWarningPresent
 	}
 	if v := h.Values("Age"); len(v) != 0 && (len(v) != 1 || strings.TrimSpace(v[0]) != "0") {
-		return time.Time{}
+		return time.Time{}, diagnosticAgeNotZero
 	}
 	for _, field := range h.Values("Vary") {
 		for part := range strings.SplitSeq(field, ",") {
 			switch strings.ToLower(strings.TrimSpace(part)) {
 			case "user-agent", "accept", "accept-encoding":
 			default:
-				return time.Time{}
+				return time.Time{}, diagnosticVaryUnsupported
 			}
 		}
 	}
 
 	expiry := diagnosticEarlier(received.Add(diagnosticMaxAge), date.Add(diagnosticMaxAge))
-	if len(h.Values("Expires")) != 0 {
-		abs, err := http.ParseTime(singleHeader(h, "Expires"))
-		if err != nil || !abs.After(date) {
-			return time.Time{}
+	if v := h.Values("Expires"); len(v) != 0 {
+		if len(v) != 1 {
+			return time.Time{}, diagnosticExpiresDuplicate
+		}
+		abs, err := http.ParseTime(v[0])
+		if err != nil {
+			return time.Time{}, diagnosticExpiresInvalid
+		}
+		if !abs.After(date) {
+			return time.Time{}, diagnosticExpiresOrder
 		}
 		// Account also for transit time if the server generated a late Date.
 		expiry = diagnosticEarlier(expiry, diagnosticEarlier(abs, began.Add(abs.Sub(date))))
@@ -99,7 +152,7 @@ func diagnosticFreshness(h http.Header, began, received time.Time) time.Time {
 			key, value, hasValue := strings.Cut(strings.TrimSpace(part), "=")
 			key = strings.ToLower(strings.TrimSpace(key))
 			if seen[key] {
-				return time.Time{}
+				return time.Time{}, diagnosticCacheDuplicate
 			}
 			seen[key] = true
 			switch key {
@@ -109,7 +162,7 @@ func diagnosticFreshness(h http.Header, began, received time.Time) time.Time {
 					value = value[1 : len(value)-1]
 				}
 				if !hasValue || !decimalDigits(value) {
-					return time.Time{}
+					return time.Time{}, diagnosticCacheInvalid
 				}
 				if key == "max-age" || key == "s-maxage" {
 					lifetime := cacheDelta(value, 0)
@@ -117,18 +170,143 @@ func diagnosticFreshness(h http.Header, began, received time.Time) time.Time {
 				}
 			case "public", "private", "must-revalidate", "proxy-revalidate", "immutable", "no-transform":
 				if hasValue {
-					return time.Time{}
+					return time.Time{}, diagnosticCacheInvalid
 				}
-			default: // no-cache, no-store, and unsupported/ambiguous directives
-				return time.Time{}
+			case "no-cache":
+				return time.Time{}, diagnosticCacheNoCache
+			case "no-store":
+				return time.Time{}, diagnosticCacheNoStore
+			default:
+				return time.Time{}, diagnosticCacheUnsupported
 			}
 		}
 	}
-	if seen["public"] && seen["private"] || !expiry.After(received) {
-		return time.Time{}
+	if seen["public"] && seen["private"] {
+		return time.Time{}, diagnosticCacheConflict
+	}
+	if !expiry.After(received) {
+		return time.Time{}, diagnosticMetadataExpired
 	}
 	// Project a server wall-clock bound onto the local monotonic clock.
-	return received.Add(expiry.Sub(received))
+	expires := received.Add(expiry.Sub(received))
+	if expires.IsZero() { // the guard already rejected the zero sentinel
+		return expires, diagnosticExpiryZero
+	}
+	return expires, ""
+}
+
+const diagnosticRawHeaderSentinel = "private-header-sentinel"
+
+type diagnosticFreshnessRejection struct {
+	name, want      string
+	headers         http.Header
+	began, received time.Time
+}
+
+// Shared with the guard tests so every evaluator code must also survive the
+// one-attempt gate and appear (alone) in the sanitized summary.
+func diagnosticFreshnessRejections() []diagnosticFreshnessRejection {
+	now := newDiagnosticClock().now
+	date := func(offset time.Duration) string { return now.Add(offset).Format(http.TimeFormat) }
+	zero := time.Time{}
+	cases := []diagnosticFreshnessRejection{
+		{name: "no Date", headers: http.Header{"Date": nil}, want: "date-missing"},
+		{name: "duplicate Date", headers: http.Header{"Date": {date(0), date(0)}}, want: "date-duplicate"},
+		{name: "bad Date first", headers: http.Header{"Date": {diagnosticRawHeaderSentinel}}, received: now.Add(-time.Second), want: "date-invalid"},
+		{name: "clock before future Date", received: now.Add(-time.Nanosecond), want: "clock-reversed"},
+		{name: "future Date", headers: http.Header{"Date": {date(time.Second)}}, received: now.Add(time.Second - time.Nanosecond), want: "date-future"},
+		{name: "Date at five-minute cutoff before legacy signals", headers: http.Header{"Date": {date(-5 * time.Minute)}, "Pragma": {""}}, want: "date-stale"},
+		{name: "Pragma before Warning", headers: http.Header{"Pragma": {""}, "Warning": {diagnosticRawHeaderSentinel}}, want: "pragma-present"},
+		{name: "Warning before Age", headers: http.Header{"Warning": {""}, "Age": {"1"}}, want: "warning-present"},
+		{name: "Age before Vary", headers: http.Header{"Age": {"1"}, "Vary": {"*"}}, want: "age-not-single-zero"},
+		{name: "repeated zero Age", headers: http.Header{"Age": {"0", "0"}}, want: "age-not-single-zero"},
+		{name: "ambiguous zero Age", headers: http.Header{"Age": {"00"}}, want: "age-not-single-zero"},
+		{name: "Vary before Expires", headers: http.Header{"Vary": {"Accept, *"}, "Expires": {""}}, want: "vary-unsupported"},
+		{name: "empty Vary member", headers: http.Header{"Vary": {"Accept,"}}, want: "vary-unsupported"},
+		{name: "duplicate Expires", headers: http.Header{"Expires": {date(time.Minute), date(time.Minute)}}, want: "expires-duplicate"},
+		{name: "bad Expires before Cache-Control", headers: http.Header{"Expires": {diagnosticRawHeaderSentinel}, "Cache-Control": {"no-cache"}}, want: "expires-invalid"},
+		{name: "Expires equals Date", headers: http.Header{"Expires": {date(0)}}, want: "expires-not-after-date"},
+		{name: "duplicate directive before bad value or expiry", headers: http.Header{"Cache-Control": {"max-age=0", " MAX-AGE=" + diagnosticRawHeaderSentinel}}, want: "cache-control-duplicate"},
+		{name: "invalid numeric directive", headers: http.Header{"Cache-Control": {`max-age=" 120 "`}}, want: "cache-control-invalid"},
+		{name: "invalid flag value", headers: http.Header{"Cache-Control": {"private="}}, want: "cache-control-invalid"},
+		{name: "forbidden no-cache with value", headers: http.Header{"Cache-Control": {`No-Cache="anything"`}}, want: "cache-control-no-cache"},
+		{name: "forbidden no-store", headers: http.Header{"Cache-Control": {"public, no-store"}}, want: "cache-control-no-store"},
+		{name: "unknown directive before conflict", headers: http.Header{"Cache-Control": {"public, private, " + diagnosticRawHeaderSentinel}}, want: "cache-control-unsupported"},
+		{name: "empty Cache-Control member", headers: http.Header{"Cache-Control": {"public,"}}, want: "cache-control-unsupported"},
+		{name: "conflicting flags before expiry", headers: http.Header{"Cache-Control": {"public, private, max-age=0"}}, want: "cache-control-conflict"},
+		{name: "zero lifetime", headers: http.Header{"Cache-Control": {"max-age=0"}}, want: "metadata-expired"},
+		{name: "transit-adjusted Expires at receipt", received: now.Add(10 * time.Second),
+			headers: http.Header{"Date": {date(5 * time.Second)}, "Expires": {date(15 * time.Second)}}, want: "metadata-expired"},
+		{name: "projected expiry equals zero sentinel", began: zero.Add(-3 * time.Minute), received: zero.Add(-time.Minute),
+			headers: http.Header{"Cache-Control": {"max-age=180"}}, want: "expiry-zero"},
+	}
+	for i := range cases {
+		tc := &cases[i]
+		if tc.began.IsZero() {
+			tc.began = now
+		}
+		if tc.received.IsZero() {
+			tc.received = tc.began
+		}
+		if _, ok := tc.headers["Date"]; !ok {
+			if tc.headers == nil {
+				tc.headers = make(http.Header)
+			}
+			tc.headers.Set("Date", tc.began.Format(http.TimeFormat))
+		}
+	}
+	return cases
+}
+
+func TestDiagnosticFreshnessRejections(t *testing.T) {
+	for _, tc := range diagnosticFreshnessRejections() {
+		t.Run(tc.name, func(t *testing.T) {
+			expiry, code := diagnosticFreshness(tc.headers, tc.began, tc.received)
+			if !expiry.IsZero() || string(code) != tc.want {
+				t.Fatalf("expiry=%s code=%q, want zero expiry and %q", expiry, code, tc.want)
+			}
+		})
+	}
+}
+
+func TestDiagnosticFreshnessAcceptedExpiry(t *testing.T) {
+	now := newDiagnosticClock().now
+	date := func(offset time.Duration) string { return now.Add(offset).Format(http.TimeFormat) }
+	for _, tc := range []struct {
+		name          string
+		headers       http.Header
+		transit, want time.Duration // expiry is relative to start
+	}{
+		{name: "Date only", headers: http.Header{"Date": {date(0)}}, want: 5 * time.Minute},
+		{name: "one nanosecond before Date cutoff", headers: http.Header{"Date": {date(-5*time.Minute + time.Second)}},
+			transit: time.Second - time.Nanosecond, want: time.Second},
+		{name: "legacy date format, zero Age and permitted Vary", headers: http.Header{
+			"Date": {"Wednesday, 02-Dec-26 01:00:00 GMT"}, "Age": {"\t0 "},
+			"Vary": {"Accept, user-Agent", " ACCEPT-ENCODING, Accept "},
+		}, want: 5 * time.Minute},
+		{name: "quoted leading zeros and minimum shared age", headers: http.Header{
+			"Date": {date(-15 * time.Second)}, "Cache-Control": {`private, max-age="0090"`, `s-maxage=80, no-transform`},
+		}, transit: time.Second, want: 65 * time.Second},
+		{name: "large numeric deltas cannot extend local limit", headers: http.Header{
+			"Date": {date(0)}, "Cache-Control": {"max-age=18446744073709551616, stale-if-error=18446744073709551616, stale-while-revalidate=0"},
+		}, want: 5 * time.Minute},
+		{name: "late Date uses start for relative age", headers: http.Header{
+			"Date": {date(4 * time.Second)}, "Cache-Control": {"max-age=60"}, "Expires": {date(90 * time.Second)},
+		}, transit: 5 * time.Second, want: time.Minute},
+		{name: "late Date accounts for transit in absolute expiry", headers: http.Header{
+			"Date": {date(4 * time.Second)}, "Expires": {date(time.Minute)},
+		}, transit: 5 * time.Second, want: 56 * time.Second},
+		{name: "early Date keeps absolute expiry", headers: http.Header{
+			"Date": {date(-4 * time.Second)}, "Expires": {date(time.Minute)},
+		}, transit: 5 * time.Second, want: time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expiry, code := diagnosticFreshness(tc.headers, now, now.Add(tc.transit))
+			if want := now.Add(tc.want); !expiry.Equal(want) || code != "" {
+				t.Fatalf("expiry=%s code=%q, want expiry %s and no code", expiry, code, want)
+			}
+		})
+	}
 }
 
 func diagnosticEarlier(a, b time.Time) time.Time {

@@ -43,8 +43,7 @@ func diagnosticManual() int {
 			result.reason = diagnosticInput
 		}
 	}
-	_, err := fmt.Fprintf(os.Stdout, "decision=%s attempts=%d statuses=%v elapsed=%s\n",
-		result.reason, result.attempts, result.statuses[:result.attempts], result.elapsed.Round(time.Millisecond))
+	_, err := fmt.Fprintln(os.Stdout, result.summary())
 	if err != nil || result.reason != diagnosticOK {
 		return 1
 	}

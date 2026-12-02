@@ -159,8 +159,11 @@ func TestDiagnosticOrderReviewAndCompletionPacing(t *testing.T) {
 		bodies = append(bodies, body)
 		return resp, nil
 	}), controls)
-	if result.reason != diagnosticOK || result.attempts != 5 || result.statuses != [5]int{200, 200, 200, 200, 200} || !bodies[4].closed {
+	if result.reason != diagnosticOK || result.freshness != "" || result.attempts != 5 || result.statuses != [5]int{200, 200, 200, 200, 200} || !bodies[4].closed {
 		t.Fatalf("result=%+v", result)
+	}
+	if result.summary() != "decision=complete attempts=5 statuses=[200 200 200 200 200] elapsed=1m11s" {
+		t.Fatal("successful summary changed")
 	}
 	for i := 1; i < len(began); i++ {
 		if gap := began[i].Sub(began[i-1]); gap != 17*time.Second {
@@ -187,14 +190,6 @@ func TestDiagnosticPolicyStops(t *testing.T) {
 		{name: "uncertain delay", policy: "User-agent: *\nCrawl-delay: never\nAllow: /\n", want: diagnosticPolicy},
 		{name: "max duration without overflow", policy: "User-agent: *\nAllow: /\nCrawl-delay: 9223372036.854775807\n", want: diagnosticExpired},
 		{name: "200 challenge", policy: "User-agent: *\nAllow: /\n# Access denied\n", want: diagnosticPolicy},
-		{name: "stale Date", headers: http.Header{"Date": {"Wed, 02 Dec 2026 00:54:00 GMT"}}, want: diagnosticFresh},
-		{name: "bad Date", headers: http.Header{"Date": {"bad date"}}, want: diagnosticFresh},
-		{name: "absent Date", headers: http.Header{"Date": nil}, want: diagnosticFresh},
-		{name: "nonzero Age", headers: http.Header{"Age": {"1"}}, want: diagnosticFresh},
-		{name: "no-store", headers: http.Header{"Cache-Control": {"public, no-store"}}, want: diagnosticFresh},
-		{name: "no-cache", headers: http.Header{"Cache-Control": {"no-cache"}}, want: diagnosticFresh},
-		{name: "ambiguous max-age", headers: http.Header{"Cache-Control": {"max-age=360, max-age=2"}}, want: diagnosticFresh},
-		{name: "absolute expiry", headers: http.Header{"Expires": {"Wed, 02 Dec 2026 01:00:00 GMT"}}, want: diagnosticFresh},
 		{name: "too short for four gaps", headers: http.Header{"Cache-Control": {"max-age=39"}}, want: diagnosticExpired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -221,8 +216,51 @@ func TestDiagnosticPolicyStops(t *testing.T) {
 				calls++
 				return resp, nil
 			}), controls)
-			if result.reason != tc.want || result.attempts != 1 || result.statuses[0] != 200 || !body.closed || len(clock.waits) != 0 {
+			if result.reason != tc.want || result.freshness != "" || result.attempts != 1 || result.statuses[0] != 200 || !body.closed || len(clock.waits) != 0 {
 				t.Fatalf("result=%+v body closed=%t waits=%v", result, body.closed, clock.waits)
+			}
+			if want := fmt.Sprintf("decision=%s attempts=1 statuses=[200] elapsed=0s", tc.want); result.summary() != want {
+				t.Fatal("non-freshness policy stop summary changed")
+			}
+		})
+	}
+}
+
+func TestDiagnosticFreshnessGuardStops(t *testing.T) {
+	for _, tc := range diagnosticFreshnessRejections() {
+		t.Run(tc.name, func(t *testing.T) {
+			clock := &diagnosticTestClock{now: tc.began}
+			controls := clock.controls()
+			controls.review = func(context.Context, diagnosticReview) bool {
+				t.Fatal("freshness rejection reached operator review")
+				return false
+			}
+			const rawBody = "private-body-sentinel"
+			resp := fakeDiagnosticResponse(clock.now, "text/plain", fakeDiagnosticPolicy+"# "+rawBody+"\n")
+			for key, values := range tc.headers {
+				resp.Header[key] = values
+			}
+			resp.Header.Set("X-Synthetic", diagnosticRawHeaderSentinel)
+			body := resp.Body.(*diagnosticTestBody)
+			body.onClose = func() { clock.now = tc.received }
+			calls := 0
+			result := runDiagnostic(t.Context(), fakeDiagnosticContact, diagnosticRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls != 1 || req.URL.String() != wantDiagnosticURLs()[0] {
+					t.Fatal("freshness rejection admitted a retry or hymn request")
+				}
+				return resp, nil
+			}), controls)
+			if result.reason != diagnosticFresh || string(result.freshness) != tc.want || calls != 1 || result.attempts != 1 ||
+				result.statuses != [5]int{200} || !body.closed || len(clock.waits) != 0 {
+				t.Fatalf("result=%+v calls=%d body closed=%t waits=%v", result, calls, body.closed, clock.waits)
+			}
+			// Exact comparison excludes the raw header/body sentinels, the
+			// contact, and any parse error or other unapproved detail.
+			want := fmt.Sprintf("decision=policy-freshness attempts=1 statuses=[200] elapsed=%s freshness=%s",
+				tc.received.Sub(tc.began).Round(time.Millisecond), tc.want)
+			if result.summary() != want {
+				t.Fatal("freshness summary was not limited to the fixed summary and code")
 			}
 		})
 	}
@@ -316,7 +354,7 @@ func TestDiagnosticReviewPacingAndCancellation(t *testing.T) {
 				}
 				return fakeDiagnosticResponse(clock.now, "text/plain", fakeDiagnosticPolicy), nil
 			}), controls)
-			if result.reason != tc.want || result.attempts != calls {
+			if result.reason != tc.want || result.freshness != "" || result.attempts != calls {
 				t.Fatalf("result=%+v calls=%d", result, calls)
 			}
 		})
@@ -345,8 +383,10 @@ func TestDiagnosticSanitizedFailureAccounting(t *testing.T) {
 			}
 			return fakeDiagnosticResponse(clock.now, "text/html", fakeDiagnosticHTML), nil
 		}), clock.controls())
-		if result.attempts != stopAt+1 || result.attempts != calls || result.reason != diagnosticTransport || result.statuses[stopAt] != 0 || !failedBody.closed ||
-			strings.Contains(fmt.Sprintf("%+v", result), "private") || strings.Contains(fmt.Sprintf("%+v", result), fakeDiagnosticContact) {
+		state, summary := fmt.Sprintf("%+v", result), result.summary()
+		if result.attempts != stopAt+1 || result.attempts != calls || result.reason != diagnosticTransport || result.freshness != "" ||
+			result.statuses[stopAt] != 0 || !failedBody.closed || strings.Contains(state, "private") || strings.Contains(state, fakeDiagnosticContact) ||
+			strings.Contains(summary, "private") || strings.Contains(summary, fakeDiagnosticContact) || strings.Contains(summary, "freshness=") {
 			t.Fatalf("unsafe failure summary or counting (attempts=%d, calls=%d)", result.attempts, calls)
 		}
 	}
@@ -424,7 +464,7 @@ func TestDiagnosticResponseStops(t *testing.T) {
 					return nil, nil
 				}
 			}), clock.controls())
-			if result.reason != tc.want || result.attempts != 2 || result.statuses[1] != resp.StatusCode || !body.closed ||
+			if result.reason != tc.want || result.freshness != "" || result.attempts != 2 || result.statuses[1] != resp.StatusCode || !body.closed ||
 				!slices.Equal(clock.waits, []time.Duration{10 * time.Second}) {
 				t.Fatalf("result=%+v waits=%v", result, clock.waits)
 			}
@@ -438,11 +478,11 @@ func TestDiagnosticRobotsCap(t *testing.T) {
 		text := fakeDiagnosticPolicy + "#" + strings.Repeat(" ", n-len(fakeDiagnosticPolicy)-2) + "\n"
 		resp := fakeDiagnosticResponse(clock.now, "text/plain", text)
 		resp.ContentLength, resp.TransferEncoding = -1, []string{"chunked"}
-		_, _, reason := diagnosticAttempt(t.Context(), diagnosticRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		_, _, reason, freshness := diagnosticAttempt(t.Context(), diagnosticRoundTripFunc(func(*http.Request) (*http.Response, error) {
 			return resp, nil
 		}), clock.controls().now, fakeDiagnosticUA, destination{url: &url.URL{Scheme: "https", Host: "truongca.com", Path: "/robots.txt"}}, nil)
-		if n == robots.MaxBodyBytes && reason != diagnosticOK || n > robots.MaxBodyBytes && reason != diagnosticResponse {
-			t.Fatalf("bytes=%d reason=%s", n, reason)
+		if n == robots.MaxBodyBytes && reason != diagnosticOK || n > robots.MaxBodyBytes && reason != diagnosticResponse || freshness != "" {
+			t.Fatalf("bytes=%d reason=%s freshness=%q", n, reason, freshness)
 		}
 	}
 }

@@ -6,6 +6,7 @@ package crawl
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptrace"
 	"net/textproto"
@@ -88,10 +89,20 @@ const (
 )
 
 type diagnosticResult struct {
-	reason   diagnosticReason
-	attempts int
-	statuses [diagnosticCap]int // zero means no final HTTP status received
-	elapsed  time.Duration
+	reason    diagnosticReason
+	attempts  int
+	statuses  [diagnosticCap]int // zero means no final HTTP status received
+	elapsed   time.Duration
+	freshness diagnosticFreshnessCode // set only for policy-freshness
+}
+
+func (r diagnosticResult) summary() string {
+	summary := fmt.Sprintf("decision=%s attempts=%d statuses=%v elapsed=%s",
+		r.reason, r.attempts, r.statuses[:r.attempts], r.elapsed.Round(time.Millisecond))
+	if r.reason == diagnosticFresh && r.freshness != "" {
+		summary += " freshness=" + string(r.freshness)
+	}
+	return summary
 }
 
 // This is the only data that crosses the policy review gate. In particular,
@@ -164,7 +175,7 @@ func runDiagnostic(ctx context.Context, contact string, rt http.RoundTripper, c 
 		// and TLS failures). There is no other dispatch point or repeat path.
 		result.attempts++
 		var policy diagnosticReview
-		result.statuses[i], policy, result.reason = diagnosticAttempt(ctx, rt, c.now, ua, dst, scope[1:])
+		result.statuses[i], policy, result.reason, result.freshness = diagnosticAttempt(ctx, rt, c.now, ua, dst, scope[1:])
 		finished = c.now() // after the entire body was closed
 		if result.reason != diagnosticOK {
 			return
@@ -216,7 +227,7 @@ func diagnosticPace(ctx context.Context, c diagnosticControls, earliest, expires
 	return diagnosticOK
 }
 
-func diagnosticAttempt(parent context.Context, rt http.RoundTripper, now func() time.Time, ua string, dst destination, pages []destination) (int, diagnosticReview, diagnosticReason) {
+func diagnosticAttempt(parent context.Context, rt http.RoundTripper, now func() time.Time, ua string, dst destination, pages []destination) (int, diagnosticReview, diagnosticReason, diagnosticFreshnessCode) {
 	var review diagnosticReview
 	began := now()
 	ctx, cancel := context.WithTimeout(parent, diagnosticTimeout)
@@ -226,7 +237,7 @@ func diagnosticAttempt(parent context.Context, rt http.RoundTripper, now func() 
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, dst.url.String(), nil)
 	if err != nil {
-		return 0, review, diagnosticInput
+		return 0, review, diagnosticInput, ""
 	}
 	isPolicy := dst.url.Path == "/robots.txt"
 	limit, media := int64(maxHTML), "text/html"
@@ -254,48 +265,48 @@ func diagnosticAttempt(parent context.Context, rt http.RoundTripper, now func() 
 		}
 	}
 	if err != nil || resp == nil || resp.Body == nil {
-		return status, review, diagnosticFailure(parent, ctx, diagnosticTransport)
+		return status, review, diagnosticFailure(parent, ctx, diagnosticTransport), ""
 	}
 	if diagnosticBlocked(resp.Header) || status == 401 || status == 403 || status == 429 || status == 503 {
-		return status, review, diagnosticBlock
+		return status, review, diagnosticBlock, ""
 	}
 	if status != http.StatusOK {
-		return status, review, diagnosticStatus
+		return status, review, diagnosticStatus, ""
 	}
 	body, err := diagnosticBody(resp, limit, media)
 	closeErr := resp.Body.Close()
 	closed = true
 	if err != nil || closeErr != nil {
-		return status, review, diagnosticFailure(parent, ctx, diagnosticResponse)
+		return status, review, diagnosticFailure(parent, ctx, diagnosticResponse), ""
 	}
 	received := now()
 	if reason := diagnosticFailure(parent, ctx, diagnosticOK); reason != diagnosticOK {
-		return status, review, reason
+		return status, review, reason, ""
 	}
 	if !isPolicy {
 		if !diagnosticHTML(body) {
-			return status, review, diagnosticResponse
+			return status, review, diagnosticResponse, ""
 		}
-		return status, review, diagnosticFailure(parent, ctx, diagnosticOK)
+		return status, review, diagnosticFailure(parent, ctx, diagnosticOK), ""
 	}
-	expires := diagnosticFreshness(resp.Header, began, received)
+	expires, freshness := diagnosticFreshness(resp.Header, began, received)
 	if expires.IsZero() {
-		return status, review, diagnosticFresh
+		return status, review, diagnosticFresh, freshness
 	}
 	p, err := robots.Parse(body, diagnosticProduct)
 	if err != nil || !diagnosticRobotsText(body) {
-		return status, review, diagnosticPolicy
+		return status, review, diagnosticPolicy, ""
 	}
 	for _, page := range pages {
 		if !p.Allowed(page.url) {
-			return status, review, diagnosticDenied
+			return status, review, diagnosticDenied, ""
 		}
 	}
 	review = diagnosticReview{
 		product: diagnosticProduct, eligible: len(pages), delay: max(minSpacing, p.CrawlDelay()),
 		expires: expires, decision: "eligible-awaiting-operator",
 	}
-	return status, review, diagnosticFailure(parent, ctx, diagnosticOK)
+	return status, review, diagnosticFailure(parent, ctx, diagnosticOK), ""
 }
 
 func diagnosticFailure(parent, attempt context.Context, fallback diagnosticReason) diagnosticReason {
