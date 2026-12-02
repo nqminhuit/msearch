@@ -2,7 +2,7 @@
 
 This demo imports 14 invented Vietnamese hymn fixtures, builds a read-only SQLite FTS5 search snapshot, and serves a small local HTML interface. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. Search displays the original Vietnamese title, credits, opening line and a short highlighted lyric snippet, never the full lyrics. Each result links to its synthetic source page; asset addresses are shown only as text.
 
-The public CLI is fixture-only: the importer reads local invented HTML, the index builder accepts only that synthetic corpus, and the web server reads only a built snapshot. There is no live crawl mode, scheduled crawl, or external browser resource.
+The fixture demo still works offline. `hymncrawl` can also crawl the configured web sources live (`config/sources.json`: truongca.com hymn categories and www.dieuca.net), politely: robots.txt, at least 5 s plus up to 3 s jitter per request, resumable. The index is personal and local; never publish it.
 
 ## Build and check offline
 
@@ -79,7 +79,7 @@ The mode is immutable for a source in an existing state database. Use a fresh st
 
 - `id`: lowercase letters, digits and `-`, starting with a letter, at most 32 characters.
 - `origin`: canonical `https://` host name with no port, path or other URL parts.
-- `lyric_mode`: `metadata-only` for now.
+- `lyric_mode`: `metadata-only` (titles and credits only) or `text` (lyrics are indexed; search shows only a short highlighted snippet, never full lyrics). Immutable per state database.
 - `user_agent`: required, such as `msearch/0.1`. There is no default.
 - `seeds`: optional list of canonical `https` URLs on the origin host.
 - `sitemaps`: optional, `"robots"` to read the sitemaps listed in robots.txt. At least one of `seeds`, `sitemaps` or `sitemap_urls` is required.
@@ -90,46 +90,81 @@ The mode is immutable for a source in an existing state database. Use a fresh st
 
 Both regular expressions are matched unanchored against a same-origin link's request URI (the escaped path plus `?query` when present, no scheme or host, with fragments and tracking parameters removed), for example `/theloai/thanh-ca?p=2`, so anchor them yourself with `^`. A link that matches both is a page.
 
+`config/sources.json` is the real config; for example, the dieuca entry:
+
 ```json
 {
-  "sources": [
-    {
-      "id": "dieuca",
-      "origin": "https://dieuca.net",
-      "lyric_mode": "metadata-only",
-      "user_agent": "msearch/0.1",
-      "sitemaps": "robots",
-      "pages": "^/\\d{4}/\\d{2}/[^/]+\\.html$",
-      "content": ["#post-body"]
-    }
-  ]
+  "id": "dieuca",
+  "origin": "https://www.dieuca.net",
+  "lyric_mode": "text",
+  "user_agent": "msearch/0.1",
+  "sitemap_urls": ["https://www.dieuca.net/sitemap.xml"],
+  "pages": "^/[0-9]{4}/[0-9]{2}/[^/?]+\\.html$",
+  "content": [".post-body"],
+  "exclude": ["header"]
 }
 ```
 
-Live crawling arrives with a later `hymncrawl` crawl mode. Until real-source indexing lands, the index and `hymncrawl` fixture mode accept only the synthetic source. `config/sources.example.json` stays synthetic-only.
+`config/sources.example.json` stays synthetic-only for the demo and tests. Changing `content` or `exclude` changes the parser version and refetches every page of that source on the next run; changing `seeds`/`follow`/`pages` does not.
+
+## Live crawl
+
+Use a durable data directory, not /tmp:
+
+```sh
+data=~/.local/share/msearch; mkdir -p "$data"
+```
+
+Trial run (defaults: 60 requests, 15 min):
+
+```sh
+./bin/hymncrawl -config config/sources.json -state "$data/state.sqlite" -max-requests 50
+```
+
+Full crawl:
+
+```sh
+./bin/hymncrawl -config config/sources.json -state "$data/state.sqlite" -max-requests 20000 -max-duration 24h
+```
+
+Requests are serialized across hosts at about 6.5 s each on average. dieuca has about 7,900 posts (from its sitemap index), and truongca's 7 categories add their own pages, so a first full crawl takes most of a day. Ctrl+C is safe; rerun the same command to resume.
+
+Index and serve:
+
+```sh
+./bin/hymnindex -state "$data/state.sqlite" -out "$data/search-new.sqlite"
+```
+
+hymnindex never replaces an existing file, so build to a new name, stop the server, move it into place, and restart:
+
+```sh
+./bin/hymnserve -index "$data/search.sqlite"
+```
+
+Later runs: sitemaps and listing pages are refetched every 24 h. A hymn is revisited after 30 days, or sooner when its sitemap `lastmod` moves. A hymn whose `lastmod` hasn't moved is skipped with no request; otherwise it gets a conditional GET. dieuca's ETag is blog-wide and truongca sends no ETag, so most revisits are full GETs.
+
+The summary line "crawl finished" reports fetched, saved, fallbacks (content selectors matched nothing: the site's layout may have changed), not_modified, unchanged and advanced.
 
 ## Offline crawl smoke test
 
-Internal libraries provide robots policy checks, scope-checked HTTP fetching, durable request gates and a revisit queue. They are not wired into the fixture CLI. This smoke test uses an invented page on one pinned loopback listener and reopens SQLite between runs to verify conditional GET, parser failure backoff and resuming after a host pause:
+Internal libraries provide robots policy checks, scope-checked HTTP fetching, durable request gates and a revisit queue. This smoke test uses an invented page on one pinned loopback listener and reopens SQLite between runs to verify conditional GET, parser failure backoff and resuming after a host pause:
 
 ```sh
 GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=1 go test -tags sqlite_fts5 ./internal/crawl -run '^TestLoopbackCrawlResumes$' -count=1
 ```
-
-There is no sitemap, feed or listing discovery, real-site adapter, live scheduler, or redirect indexing.
 
 ## Service behavior
 
 - `GET /` takes `q` and optional exact `source` and `category` filters (for example, `synthetic` and `Đức Mẹ`). `page` defaults to 1. Up to 20 results are shown per page, up to page 50.
 - The raw query string is limited to 4 KiB, and search terms to 200 characters and 12 normalized words. Malformed input gets a friendly HTTP 400. At most four searches are admitted at a time; overload returns 503 immediately. The one-second search deadline includes SQLite connection wait; a timeout returns 504. The server does not log raw queries.
 - `GET /healthz` reports liveness. `GET /readyz` reports whether an index passed startup validation. With a missing or invalid snapshot, the server remains live, but readiness and search return HTTP 503. Supply a valid snapshot and restart; there is no per-request open or reload. Do not modify a snapshot while the server is using it.
-- `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. The demo has no real-source attribution or removal contact.
+- `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. It lists every source and its origin.
 
 ## Container
 
 Build the image with `podman build -t msearch -f Containerfile .`. It holds `hymncrawl`, `hymnindex` and `hymnserve`, runs as a non-root user, and keeps all data in the `/data` volume; no index or state is baked in. Use a named volume (`-v msearch-data:/data`). For a bind mount under rootless podman, use `-v "$PWD/data:/data:Z,U"`.
 
-Crawl and index inside the volume by overriding the entrypoint. `hymncrawl` currently imports synthetic fixtures only (a live crawl arrives with T5a), so mount a config and fixture directory:
+Crawl and index inside the volume by overriding the entrypoint. This example imports the synthetic fixtures, so it mounts a config and fixture directory:
 
 ```sh
 podman run --rm -v msearch-data:/data \
@@ -137,6 +172,12 @@ podman run --rm -v msearch-data:/data \
   -v ./testdata/sources/synthetic:/fixtures:ro,Z \
   --entrypoint hymncrawl msearch -config /config/sources.json -fixtures /fixtures -state /data/state.sqlite
 podman run --rm -v msearch-data:/data --entrypoint hymnindex msearch -state /data/state.sqlite -out /data/search.sqlite
+```
+
+To crawl the real sources live instead:
+
+```sh
+podman run --rm -v msearch-data:/data -v ./config/sources.json:/config/sources.json:ro,Z --entrypoint hymncrawl msearch -config /config/sources.json -state /data/state.sqlite -max-requests 20000 -max-duration 24h
 ```
 
 Serve on the host's loopback only. The container listens on `0.0.0.0:8080` inside its own network namespace; `-p 127.0.0.1:...` keeps it off the host's other interfaces:

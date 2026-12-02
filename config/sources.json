@@ -1,0 +1,33 @@
+{
+  "sources": [
+    {
+      "id": "truongca",
+      "origin": "https://truongca.com",
+      "lyric_mode": "text",
+      "user_agent": "msearch/0.1",
+      "seeds": [
+        "https://truongca.com/theloai/nhac-thanh-ca",
+        "https://truongca.com/theloai/thanh-ca-imprimatur",
+        "https://truongca.com/theloai/thanh-vinh-dap-ca",
+        "https://truongca.com/theloai/hymns",
+        "https://truongca.com/theloai/piano-thanh-ca",
+        "https://truongca.com/theloai/nhac-giang-sinh",
+        "https://truongca.com/theloai/nhac-cau-hon"
+      ],
+      "follow": "^/theloai/(nhac-thanh-ca|thanh-ca-imprimatur|thanh-vinh-dap-ca|hymns|piano-thanh-ca|nhac-giang-sinh|nhac-cau-hon)(\\?p=[0-9]+)?$",
+      "pages": "^/nhac/[0-9]+-[a-z0-9-]+$",
+      "content": [".mb-3"],
+      "exclude": [".col-md-4"]
+    },
+    {
+      "id": "dieuca",
+      "origin": "https://www.dieuca.net",
+      "lyric_mode": "text",
+      "user_agent": "msearch/0.1",
+      "sitemap_urls": ["https://www.dieuca.net/sitemap.xml"],
+      "pages": "^/[0-9]{4}/[0-9]{2}/[^/?]+\\.html$",
+      "content": [".post-body"],
+      "exclude": ["header"]
+    }
+  ]
+}
