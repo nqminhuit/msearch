@@ -82,7 +82,8 @@ The mode is immutable for a source in an existing state database. Use a fresh st
 - `lyric_mode`: `metadata-only` for now.
 - `user_agent`: required, such as `msearch/0.1`. There is no default.
 - `seeds`: optional list of canonical `https` URLs on the origin host.
-- `sitemaps`: optional, `"robots"` to read the sitemaps listed in robots.txt. At least one of `seeds` or `sitemaps` is required.
+- `sitemaps`: optional, `"robots"` to read the sitemaps listed in robots.txt. At least one of `seeds`, `sitemaps` or `sitemap_urls` is required.
+- `sitemap_urls`: optional list of canonical `https` URLs on the origin host (sitemap, sitemap index, Atom or RSS), fetched as XML discovery, useful when robots.txt lists none or incomplete ones.
 - `pages`: required regular expression selecting indexable pages.
 - `follow`: optional regular expression selecting listing pages whose links are followed. Without it no listing pages are followed.
 - `content` and `exclude`: optional lists of `#id`, `.class` or `tag` selectors for the text to keep and the parts to drop.

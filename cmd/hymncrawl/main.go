@@ -44,7 +44,7 @@ func main() {
 func run(ctx context.Context, args []string, flagOutput io.Writer, logger *slog.Logger) error {
 	flags := flag.NewFlagSet("hymncrawl", flag.ContinueOnError)
 	flags.SetOutput(flagOutput)
-	configPath := flags.String("config", "config/sources.example.json", "local synthetic-source JSON config")
+	configPath := flags.String("config", "config/sources.example.json", "local JSON source config (one synthetic source for fixtures, or web sources)")
 	fixtureDir := flags.String("fixtures", "testdata/sources/synthetic", "local directory of invented HTML fixtures")
 	statePath := flags.String("state", "", "local SQLite state filename (required)")
 	maxRequests := flags.Int64("max-requests", defaultMaxRequests, "live mode: maximum requests in this run, including robots.txt")
@@ -111,7 +111,7 @@ func runWeb(ctx context.Context, cfg config.Config, statePath string, maxRequest
 		}
 		live.Sources = append(live.Sources, crawl.LiveSource{
 			ID: src.ID, Origin: src.Origin, LyricMode: src.LyricMode, ConfigHash: hash,
-			Seeds: src.Seeds, RobotsSitemaps: src.Sitemaps == config.SitemapsRobots,
+			Seeds: src.Seeds, SitemapURLs: src.SitemapURLs, RobotsSitemaps: src.Sitemaps == config.SitemapsRobots,
 			Rules:   sources.LinkRules{Follow: src.Follow, Pages: src.Pages},
 			Content: src.Content, Exclude: src.Exclude,
 		})
