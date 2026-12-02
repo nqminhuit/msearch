@@ -28,7 +28,7 @@ User approved a metadata-only target. Keep all source traffic in loopback tests;
 
 ## Milestone B continuation — Trường Ca
 
-The project owner selected Trường Ca (`https://truongca.com/`) and approved the revised plan. The earlier one-request robots check is complete. The project owner separately approved one conditional diagnostic trial, which was attempted and stopped at the robots freshness check. That approval is spent; no further outbound requests are authorized. The contact was supplied privately and is not recorded here. Metadata reuse and fixture retention still need documented clearance. The public CLI remains fixture-only.
+The project owner selected Trường Ca (`https://truongca.com/`) and approved the revised plan. The earlier one-request robots check is complete. The project owner separately approved one conditional diagnostic trial, which was attempted and stopped at the robots freshness check. The project owner then approved one retry under the same rules, which stopped at the same check. Both approvals are spent; no further requests are authorized. The contact was supplied privately and is not recorded here. Metadata reuse and fixture retention still need documented clearance. The public CLI remains fixture-only.
 
 | Task | State | Worker | Files | Depends on | Next step / done check |
 |---|---|---|---|---|---|
@@ -37,6 +37,7 @@ The project owner selected Trường Ca (`https://truongca.com/`) and approved t
 | B7 Offline adapter | blocked | — | `internal/sources/`, `testdata/sources/`; fixture files only if repo storage is permitted | Approved local fixtures and documented metadata-use scope | Verify extraction, state/index exclusion of opening lines, lyrics and assets, and preservation of good records on parser failure. Run the full offline checks. |
 | B8a Offline diagnostic runner | done | B8a-guard (retired) | `internal/crawl/diagnostic*.go` | User-approved B6b runbook | `a626175`; synthetic and pinned TLS loopback checks passed for scope, attempt accounting, policy, pacing, privacy, cleanup, and stop behavior. No outbound requests. |
 | B8b One diagnostic trial | done | conductor (operator) | `docs/handoff/msearch.md` (sanitized results only) | B8a accepted and exact scope reviewed | One GET to `robots.txt`: HTTP 200, 187 ms total. Stopped at `policy-freshness`; zero hymn-page requests, no redirects or retries, no retained bodies or extracted metadata. |
+| B8c Separately approved retry | done | conductor (operator) | `docs/handoff/msearch.md` (sanitized results only) | New user approval, unchanged runbook and exact scope | One GET to `robots.txt`: HTTP 200, 256 ms total. Stopped at `policy-freshness`; zero hymn-page requests, no redirects or resends, no retained bodies or extracted metadata. |
 
 ### B6b candidate hymn URLs (supplied by the user; not fetched)
 
@@ -45,7 +46,7 @@ The project owner selected Trường Ca (`https://truongca.com/`) and approved t
 - `https://truongca.com/nhac/10194-dep-thay`
 - `https://truongca.com/nhac/38977-tam-tinh-dang-tien`
 
-### B6b diagnostic trial runbook — one execution used; do not rerun
+### B6b diagnostic trial runbook — both approvals used; do not rerun
 
 1. **Approval and offline gate.** No requests until separate trial approval and operator review of the policy notes and exact scope. Before any live request, build and prove a separate, one-shot guard offline (runner not part of B6b); do not assume the general fetcher provides no content redirects, a five-attempt cap, or a memory-only robots cache. Use synthetic policies and a loopback server with no live dependencies to verify the exact sequence and cap (including failures), identity/rule matching, policy freshness, pacing, destination checks, fail-closed stops, and cleanup on success and abort. The project CLI stays fixture-only; no GitHub or deployment.
 2. **Identity and scope.** Use `MSearchDiagnostic (contact: mailto:<runtime-contact>)` for every request; match robots with the leading bare product token `MSearchDiagnostic`, not a named bot. Supply the privately provided monitored email only at runtime after approval. Trường Ca will see it in the User-Agent; never store it in the repo or test cases or expose it in output, logs, or on GitHub. Attempt one GET to `https://truongca.com/robots.txt`, then at most one GET to each of the four exact URLs above in listed order. Charge every attempt before dispatch, including a failure before a response; hard ceiling five. No redirects, automatic resends or retries, query changes, prefix-wide `/nhac/` allowance, discovery or queueing, assets, sitemaps, authentication, or requests to other hosts.
@@ -61,7 +62,7 @@ The approved offline part of Milestone B is also complete. All tasks are committ
 
 Real-source Phase 0 clearance, the source-specific part of Milestone A, and live hymn-page validation remain unmet. Neither candidate was contacted during B1–B5. No real adapter, live CLI wiring, discovery, scheduling, automation, or deployment. The earlier Trường Ca robots GET and the later user-supplied copy are documented separately in `docs/sources.md` (`2c02269`, `d3723ba`).
 
-The approved B8b invocation made one robots attempt and returned `decision=policy-freshness attempts=1 statuses=[200] elapsed=187ms`. HTTP success did not establish usable freshness. The specific check that rejected the response was not recorded. The runner stopped without attempting any hymn page or writing bodies, metadata, state, or index. The scratch directory was removed. Full offline checks passed after the trial. No GitHub use. Do not repeat the request without new approval. B7 still needs fixture and metadata-use clearance.
+B8b made one robots attempt and returned `decision=policy-freshness attempts=1 statuses=[200] elapsed=187ms`. The separately approved B8c retry under the unchanged guard returned the same decision and status on its sole robots attempt (`elapsed=256ms`). Neither run reached hymn pages or wrote bodies, metadata, state, or index. Scratch directories were removed; full offline checks passed after both runs. No GitHub use. The specific freshness rejection was not recorded. Before proposing another live check, consider adding an offline-tested, sanitized rejection reason without weakening the gate or logging raw headers. No further requests without new approval. B7 still needs fixture and metadata-use clearance.
 
 ### B8a runner handoff (offline or separately approved use only)
 
