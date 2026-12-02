@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,7 +22,6 @@ import (
 	"golang.org/x/text/encoding/charmap"
 
 	"msearch/internal/config"
-	"msearch/internal/extract"
 	"msearch/internal/sources"
 	"msearch/internal/state"
 )
@@ -276,7 +276,7 @@ func TestLiveRobotsSitemapFeedFetchesHymns(t *testing.T) {
 	}
 	for _, p := range []string{hymnPrefix + "1", hymnPrefix + "2"} {
 		h := hymns[base+p]
-		if h.Title == "" || !strings.Contains(h.Lyrics, "Lời ca") || h.ParserVersion != extract.Version {
+		if h.Title == "" || !strings.Contains(h.Lyrics, "Lời ca") || h.ParserVersion != extractionVersion(src.Content, src.Exclude) {
 			t.Fatalf("hymn %s = %+v", p, h)
 		}
 		wantInterval(t, urlAt(t, s, base+p), 30*24*time.Hour)
@@ -909,5 +909,421 @@ func TestLiveTransientFailureInLongRunRecovers(t *testing.T) {
 	}
 	if _, ok := activeHymns(t, s)[base+hymnPrefix+"a"]; !ok {
 		t.Fatal("A was not stored on recovery")
+	}
+}
+
+const (
+	lastModHeader = "Mon, 01 Jan 2024 00:00:00 GMT"
+	etagV1        = `"v1"`
+	revisitGap    = 31 * 24 * time.Hour // past the 30 d hymn revisit
+)
+
+// hymnPage serves one hymn with optional validators. It answers 304 to a matching
+// If-None-Match unless changed is set, and records the headers of every request.
+type hymnPage struct {
+	title, etag, lastMod string
+	changed, missing     atomic.Bool
+	mu                   sync.Mutex
+	hdrs                 []http.Header
+}
+
+func (p *hymnPage) serve(rw http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	p.hdrs = append(p.hdrs, r.Header.Clone())
+	p.mu.Unlock()
+	if p.missing.Load() {
+		http.NotFound(rw, r)
+		return
+	}
+	if p.etag != "" {
+		rw.Header().Set("ETag", p.etag)
+	}
+	if p.lastMod != "" {
+		rw.Header().Set("Last-Modified", p.lastMod)
+	}
+	if !p.changed.Load() && p.etag != "" && r.Header.Get("If-None-Match") == p.etag {
+		rw.WriteHeader(http.StatusNotModified)
+		return
+	}
+	respond(http.StatusOK, textHTML, hymnHTML(p.title, "Lời ca"))(rw, r)
+}
+
+func (p *hymnPage) requests() []http.Header {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]http.Header(nil), p.hdrs...)
+}
+
+// feedSwitch serves a feed whose status and body the test changes between runs.
+type feedSwitch struct {
+	mu     sync.Mutex
+	status int
+	body   string
+}
+
+func (f *feedSwitch) set(status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.body = status, body
+}
+
+func (f *feedSwitch) serve(rw http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	status, body := f.status, f.body
+	f.mu.Unlock()
+	respond(status, atomType, body)(rw, r)
+}
+
+// updatedAtomFeed is an Atom feed whose entries all carry the given updated time.
+func updatedAtomFeed(base string, updated time.Time, paths ...string) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom">`)
+	for _, p := range paths {
+		fmt.Fprintf(&b, `<entry><title>entry</title><link href="%s%s"/><updated>%s</updated></entry>`,
+			base, p, updated.UTC().Format(time.RFC3339))
+	}
+	b.WriteString(`</feed>`)
+	return b.String()
+}
+
+// feedHymnPages serves robots.txt listing the feed, the feed, and one hymn page.
+func feedHymnPages(base string, feed *feedSwitch, page *hymnPage) map[string]http.HandlerFunc {
+	return map[string]http.HandlerFunc{
+		robotsPath:       respond(200, textPlain, "User-agent: *\nSitemap: "+base+feedPath+"\n"),
+		feedPath:         feed.serve,
+		hymnPrefix + "1": page.serve,
+	}
+}
+
+func feedSource(base string) LiveSource {
+	src := fixtureSource(base)
+	src.RobotsSitemaps = true
+	return src
+}
+
+// mustRun runs the crawl and fails unless it finishes its queue.
+func mustRun(t *testing.T, s *state.Store, cfg LiveConfig, opt fetchOptions) LiveSummary {
+	t.Helper()
+	sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeDone {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	return sum
+}
+
+// wantNextFrom checks the next fetch is d after base, allowing for pacing drift.
+func wantNextFrom(t *testing.T, u state.URLState, base time.Time, d time.Duration) {
+	t.Helper()
+	if got := u.NextFetchAt.Sub(base); got < d || got > d+time.Minute {
+		t.Fatalf("%s next fetch %v after base, want %v", u.URL, got, d)
+	}
+}
+
+// since returns the requests received after the first n.
+func (w *wire) since(n int) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]string(nil), w.uris[n:]...)
+}
+
+func TestLiveHymnRevalidatesWith304(t *testing.T) {
+	w := &wire{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{hymnPrefix + "1": page.serve})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(fixtureSource(base, hymnPrefix+"1"))
+	mustRun(t, s, cfg, opt)
+
+	clock.time = clock.now().Add(revisitGap)
+	sum := mustRun(t, s, cfg, opt)
+	if sum.NotModified != 1 || sum.Saved != 0 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	reqs := page.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("hymn requests = %d, want 2", len(reqs))
+	}
+	if got := reqs[1].Get("If-None-Match"); got != etagV1 {
+		t.Fatalf("If-None-Match = %q, want %q", got, etagV1)
+	}
+	if got := reqs[1].Get("If-Modified-Since"); got != lastModHeader {
+		t.Fatalf("If-Modified-Since = %q, want %q", got, lastModHeader)
+	}
+	if h, ok := activeHymns(t, s)[base+hymnPrefix+"1"]; !ok || h.Title != "Bài một" {
+		t.Fatalf("hymn after 304 = %+v, active %v", h, ok)
+	}
+	u := urlAt(t, s, base+hymnPrefix+"1")
+	if u.LastFetchKind != state.FetchNotModified {
+		t.Fatalf("last fetch kind %q, want not-modified", u.LastFetchKind)
+	}
+	wantInterval(t, u, hymnRevisit)
+}
+
+func TestLiveHymnWithoutValidatorsSendsNoConditionalHeaders(t *testing.T) {
+	w := &wire{}
+	page := &hymnPage{title: "Bài một"}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{hymnPrefix + "1": page.serve})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(fixtureSource(base, hymnPrefix+"1"))
+	mustRun(t, s, cfg, opt)
+
+	clock.time = clock.now().Add(revisitGap)
+	sum := mustRun(t, s, cfg, opt)
+	reqs := page.requests()
+	if sum.Saved != 1 || len(reqs) != 2 {
+		t.Fatalf("summary %+v, hymn requests %d", sum, len(reqs))
+	}
+	for _, h := range []string{"If-None-Match", "If-Modified-Since"} {
+		if got := reqs[1].Get(h); got != "" {
+			t.Fatalf("%s = %q on re-fetch without stored validators", h, got)
+		}
+	}
+}
+
+func TestLiveChangedSelectorsForceReextraction(t *testing.T) {
+	w := &wire{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{hymnPrefix + "1": page.serve})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	mustRun(t, s, liveConfig(fixtureSource(base, hymnPrefix+"1")), opt)
+
+	src := fixtureSource(base, hymnPrefix+"1")
+	src.Content = []config.Selector{{Kind: config.SelectTag, Name: "div"}}
+	clock.time = clock.now().Add(revisitGap)
+	sum := mustRun(t, s, liveConfig(src), opt)
+	reqs := page.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("hymn requests = %d, want 2", len(reqs))
+	}
+	for _, h := range []string{"If-None-Match", "If-Modified-Since"} {
+		if got := reqs[1].Get(h); got != "" {
+			t.Fatalf("%s = %q after selector change, want none", h, got)
+		}
+	}
+	if sum.Saved != 1 || sum.NotModified != 0 {
+		t.Fatalf("summary %+v, want the hymn re-saved", sum)
+	}
+	h := activeHymns(t, s)[base+hymnPrefix+"1"]
+	if h.ParserVersion != extractionVersion(src.Content, src.Exclude) || h.ParserVersion == extractionVersion(nil, nil) {
+		t.Fatalf("parser version %q after selector change", h.ParserVersion)
+	}
+}
+
+func TestLiveFeedHintSkipsUnchangedHymn(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+	before := urlAt(t, s, base+hymnPrefix+"1")
+	if before.ListedUpdatedAt.IsZero() {
+		t.Fatal("feed hint was not stored on the hymn")
+	}
+
+	clock.time = clock.now().Add(revisitGap)
+	start := clock.now()
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Unchanged != 1 || sum.NotModified != 0 || w.count(hymnPrefix+"1") != 1 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	after := urlAt(t, s, base+hymnPrefix+"1")
+	if !after.LastSuccessAt.Equal(before.LastSuccessAt) || !after.LastFetchAt.Equal(before.LastFetchAt) ||
+		after.LastFetchKind != before.LastFetchKind {
+		t.Fatalf("skip recorded a fetch: before %+v, after %+v", before, after)
+	}
+	wantNextFrom(t, after, start, hymnRevisit)
+}
+
+func TestLiveNewerFeedHintRefetchesHymn(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+
+	clock.time = clock.now().Add(revisitGap)
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	page.changed.Store(true)
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Unchanged != 0 || sum.Saved != 1 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	if reqs := page.requests(); len(reqs) != 2 || reqs[1].Get("If-None-Match") != etagV1 {
+		t.Fatalf("re-fetch was not conditional: %+v", reqs)
+	}
+}
+
+func TestLiveStaleFeedHintRevalidatesHymn(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+
+	clock.time = clock.now().Add(revisitGap)
+	feed.set(http.StatusInternalServerError, "try later")
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Unchanged != 0 || sum.NotModified != 1 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	if reqs := page.requests(); len(reqs) != 2 || reqs[1].Get("If-None-Match") != etagV1 {
+		t.Fatalf("stale hint did not send a conditional GET: %+v", reqs)
+	}
+}
+
+func TestLiveFutureFeedHintIsIgnored(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một"}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(2*time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	mustRun(t, s, liveConfig(feedSource(base)), opt)
+
+	u := urlAt(t, s, base+hymnPrefix+"1")
+	if !u.ListedUpdatedAt.IsZero() || !u.ListedSeenAt.IsZero() {
+		t.Fatalf("future hint stored: updated %v, seen %v", u.ListedUpdatedAt, u.ListedSeenAt)
+	}
+}
+
+func TestLiveFeedIsRequestedBeforeDueHymn(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một"}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	// The cap stops run 1 after robots.txt and the feed, leaving the hymn due with an earlier schedule than the feed.
+	cfg.MaxRequests = 2
+	sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeMaxRequests || w.count(hymnPrefix+"1") != 0 {
+		t.Fatalf("first run %+v, %v, wire %+v", sum, err, w.uris)
+	}
+
+	clock.time = clock.now().Add(revisitGap)
+	n := w.total()
+	mustRun(t, s, liveConfig(feedSource(base)), opt)
+	order := w.since(n)
+	fi, hi := slices.Index(order, feedPath), slices.Index(order, hymnPrefix+"1")
+	if fi < 0 || hi < 0 || fi > hi {
+		t.Fatalf("request order %v, want the feed before the hymn", order)
+	}
+}
+
+func TestLiveMissingHymnIsNotSkipped(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	updated := clock.now().Add(-time.Hour)
+	feed.set(http.StatusOK, updatedAtomFeed(base, updated, hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+
+	// The feed fails, so the hint goes stale and the hymn is revalidated; the page is gone.
+	clock.time = clock.now().Add(revisitGap)
+	feed.set(http.StatusInternalServerError, "try later")
+	page.missing.Store(true)
+	mustRun(t, s, cfg, opt)
+	if got := urlAt(t, s, base+hymnPrefix+"1").LastFetchKind; got != state.FetchMissing {
+		t.Fatalf("second run fetch kind %q, want missing", got)
+	}
+
+	// The feed is fresh and not newer than the last success, but the last fetch was missing.
+	clock.time = clock.now().Add(8 * 24 * time.Hour)
+	feed.set(http.StatusOK, updatedAtomFeed(base, updated, hymnPrefix+"1"))
+	page.missing.Store(false)
+	page.changed.Store(true)
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Unchanged != 0 || sum.Saved != 1 || w.count(hymnPrefix+"1") != 3 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	if _, ok := activeHymns(t, s)[base+hymnPrefix+"1"]; !ok {
+		t.Fatal("recovered hymn was not stored")
+	}
+}
+
+func TestLiveChangedSelectorsOverrideFeedHint(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	mustRun(t, s, liveConfig(feedSource(base)), opt)
+
+	src := feedSource(base)
+	src.Content = []config.Selector{{Kind: config.SelectTag, Name: "div"}}
+	clock.time = clock.now().Add(revisitGap)
+	sum := mustRun(t, s, liveConfig(src), opt)
+	if sum.Unchanged != 0 || sum.Saved != 1 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	reqs := page.requests()
+	if len(reqs) != 2 {
+		t.Fatalf("hymn requests = %d, want 2", len(reqs))
+	}
+	for _, h := range []string{"If-None-Match", "If-Modified-Since"} {
+		if got := reqs[1].Get(h); got != "" {
+			t.Fatalf("%s = %q after selector change, want none", h, got)
+		}
+	}
+	h := activeHymns(t, s)[base+hymnPrefix+"1"]
+	if h.ParserVersion != extractionVersion(src.Content, src.Exclude) {
+		t.Fatalf("parser version %q after selector change", h.ParserVersion)
+	}
+}
+
+func TestLiveOldSuccessRevalidatesDespiteHint(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	page := &hymnPage{title: "Bài một", etag: etagV1, lastMod: lastModHeader}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, feedHymnPages(base, feed, page))
+	})
+	feed.set(http.StatusOK, updatedAtomFeed(base, clock.now().Add(-time.Hour), hymnPrefix+"1"))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(feedSource(base))
+	mustRun(t, s, cfg, opt)
+
+	// The hint is fresh and unchanged, but the last success is older than maxSkipAge.
+	clock.time = clock.now().Add(maxSkipAge + time.Hour)
+	sum := mustRun(t, s, cfg, opt)
+	if sum.Unchanged != 0 || sum.NotModified != 1 || w.count(hymnPrefix+"1") != 2 {
+		t.Fatalf("summary %+v, wire %+v", sum, w.uris)
+	}
+	if reqs := page.requests(); len(reqs) != 2 || reqs[1].Get("If-None-Match") != etagV1 {
+		t.Fatalf("old success was not revalidated conditionally: %+v", reqs)
 	}
 }

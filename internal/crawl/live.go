@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -44,6 +45,11 @@ const (
 	missingRevisit   = 7 * 24 * time.Hour
 	deniedRevisit    = 30 * 24 * time.Hour
 	maxBackoff       = 7 * 24 * time.Hour
+
+	// maxSkipAge bounds trust in a feed hint that never moves (Atom `published`
+	// fallback, RSS pubDate, date-only lastmod), so such pages are still revalidated.
+	maxSkipAge    = 180 * 24 * time.Hour
+	hintFreshness = 2 * discoveryRevisit
 )
 
 // LiveSource is one configured web source, already mapped from config.
@@ -73,6 +79,8 @@ type LiveSummary struct {
 	Fallbacks      int64 // hymns extracted with the body fallback
 	Queued         int64 // newly queued URLs
 	Skipped        int64 // discovered links not queued
+	NotModified    int64 // 304 responses for hymns
+	Unchanged      int64 // hymns not fetched: feed/sitemap time not newer than the last fetch
 }
 
 // RunLive crawls the configured sources until nothing is due or a cap or
@@ -83,9 +91,10 @@ func RunLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 
 type liveSource struct {
 	LiveSource
-	stopped    bool
-	stopReason string
-	noResponse int
+	parserVersion string
+	stopped       bool
+	stopReason    string
+	noResponse    int
 }
 
 type liveRun struct {
@@ -150,8 +159,16 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 		msg += "; rerun with the same -state to resume"
 	}
 	logger.Info(msg, "run", runID, "outcome", outcome, "fetched", r.sum.Fetched, "saved", r.sum.Saved,
-		"parser_failures", r.sum.ParserFailures, "fallbacks", r.sum.Fallbacks, "queued", r.sum.Queued, "skipped", r.sum.Skipped)
+		"parser_failures", r.sum.ParserFailures, "fallbacks", r.sum.Fallbacks, "queued", r.sum.Queued, "skipped", r.sum.Skipped,
+		"not_modified", r.sum.NotModified, "unchanged", r.sum.Unchanged)
 	return r.sum, errors.Join(runErr, finishErr)
+}
+
+// extractionVersion identifies the extractor and the selectors that shape its
+// output, so a selector change forces re-extraction instead of a 304.
+func extractionVersion(content, exclude []config.Selector) string {
+	sum := sha256.Sum256([]byte(fmt.Sprint(content, "|", exclude)))
+	return extract.Version + "+" + hex.EncodeToString(sum[:])[:12]
 }
 
 func validateLive(cfg LiveConfig) error {
@@ -191,7 +208,7 @@ func (r *liveRun) run(ctx context.Context, runID string, cfg LiveConfig, opt fet
 	fcfg := Config{UserAgent: cfg.UserAgent, MaxRequests: cfg.MaxRequests, MaxDuration: cfg.MaxDuration}
 	for _, src := range cfg.Sources {
 		fcfg.Origins = append(fcfg.Origins, Origin{URL: src.Origin, Paths: []string{"/"}})
-		r.sources = append(r.sources, &liveSource{LiveSource: src})
+		r.sources = append(r.sources, &liveSource{LiveSource: src, parserVersion: extractionVersion(src.Content, src.Exclude)})
 	}
 	f, err := newFetcherWithOptions(ctx, r.store, runID, fcfg, opt)
 	if err != nil {
@@ -245,7 +262,7 @@ func (r *liveRun) seed(ctx context.Context) (string, error) {
 			if s.Rules.Classify(seed) == sources.LinkPage {
 				kind = state.URLKindHymn
 			}
-			if _, err := r.queue(ctx, s, seed, kind, now); err != nil {
+			if _, err := r.queue(ctx, s, seed, kind, now, time.Time{}); err != nil {
 				return "", err
 			}
 		}
@@ -269,7 +286,7 @@ func (r *liveRun) seed(ctx context.Context) (string, error) {
 				continue
 			}
 			inScope++
-			if _, err := r.queue(ctx, s, hint, state.URLKindSitemap, now); err != nil {
+			if _, err := r.queue(ctx, s, hint, state.URLKindSitemap, now, time.Time{}); err != nil {
 				return "", err
 			}
 		}
@@ -281,8 +298,9 @@ func (r *liveRun) seed(ctx context.Context) (string, error) {
 }
 
 // queue adds a discovered URL; a URL that is out of scope or owned by another
-// source or kind is counted as skipped.
-func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, now time.Time) (int64, error) {
+// source or kind is counted as skipped. A hymn's feed/sitemap updated time is
+// kept as a skip hint unless it lies implausibly in the future.
+func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, now, updated time.Time) (int64, error) {
 	if !r.f.InScope(link) {
 		r.sum.Skipped++
 		return 0, nil
@@ -291,7 +309,12 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 	if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
 		return 0, readErr
 	}
-	id, err := r.store.QueueURL(ctx, state.URLSeed{SourceID: s.ID, URL: link, Kind: kind, DiscoveredAt: now, NextFetchAt: now})
+	seed := state.URLSeed{SourceID: s.ID, URL: link, Kind: kind, DiscoveredAt: now, NextFetchAt: now}
+	if kind == state.URLKindHymn && !updated.IsZero() && !updated.After(now.Add(time.Hour)) {
+		// Rounding up keeps a sub-second edit newer than a fetch in the same second.
+		seed.ListedUpdatedAt, seed.ListedSeenAt = roundUpSecond(updated), now
+	}
+	id, err := r.store.QueueURL(ctx, seed)
 	if errors.Is(err, state.ErrURLConflict) {
 		r.sum.Skipped++
 		r.logger.Info("URL already queued for another source or kind; skipped", "source", s.ID, "url", link, "kind", kind)
@@ -307,28 +330,40 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 }
 
 // nextDue returns the earliest due URL across sources that are not stopped.
+// Due sitemaps and feeds go first so hymn hints are fresh before hymns are judged.
 func (r *liveRun) nextDue(ctx context.Context) (*liveSource, *state.URLState, error) {
-	var best *state.URLState
-	var bestSrc *liveSource
 	now := r.now()
-	for _, s := range r.sources {
-		if s.stopped {
-			continue
+	for _, kind := range []string{"xml", ""} {
+		var best *state.URLState
+		var bestSrc *liveSource
+		for _, s := range r.sources {
+			if s.stopped {
+				continue
+			}
+			kinds := []string{kind}
+			if kind == "xml" {
+				kinds = []string{state.URLKindSitemap, state.URLKindFeed}
+			}
+			for _, k := range kinds {
+				due, err := r.store.DueURLs(ctx, state.DueQuery{Now: now, SourceID: s.ID, Kind: k, Limit: 1})
+				if err != nil {
+					return nil, nil, err
+				}
+				if len(due) == 0 {
+					continue
+				}
+				u := due[0]
+				if best == nil || u.NextFetchAt.Before(best.NextFetchAt) ||
+					u.NextFetchAt.Equal(best.NextFetchAt) && u.ID < best.ID {
+					best, bestSrc = &u, s
+				}
+			}
 		}
-		due, err := r.store.DueURLs(ctx, state.DueQuery{Now: now, SourceID: s.ID, Limit: 1})
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(due) == 0 {
-			continue
-		}
-		u := due[0]
-		if best == nil || u.NextFetchAt.Before(best.NextFetchAt) ||
-			u.NextFetchAt.Equal(best.NextFetchAt) && u.ID < best.ID {
-			best, bestSrc = &u, s
+		if best != nil {
+			return bestSrc, best, nil
 		}
 	}
-	return bestSrc, best, nil
+	return nil, nil, nil
 }
 
 // finalOutcome is called when no running source has due URLs.
@@ -422,7 +457,29 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 	if u.Kind == state.URLKindSitemap || u.Kind == state.URLKindFeed {
 		kind = XML
 	}
-	res, err := r.f.Fetch(ctx, Request{URL: u.URL, Kind: kind})
+	req := Request{URL: u.URL, Kind: kind}
+	if u.Kind == state.URLKindHymn {
+		current := u.ParserVersion == s.parserVersion && u.ContentHash != "" && !u.LastSuccessAt.IsZero()
+		if current && r.hintUnchanged(u) {
+			// Nothing was fetched, so only the schedule moves; history stays as the last real fetch.
+			r.sum.Unchanged++
+			return "", r.store.DeferURL(ctx, u.ID, r.notBefore(roundUpSecond(r.now().Add(hymnRevisit))))
+		}
+		if current {
+			// Without current extraction a 304 could not re-extract, so validators are sent only then.
+			v := Validators{URL: u.URL}
+			if u.ETag != "" && validETag(u.ETag) {
+				v.ETag = u.ETag
+			}
+			if u.LastModified != "" && validLastModified(u.LastModified) {
+				v.LastModified = u.LastModified
+			}
+			if v.ETag != "" || v.LastModified != "" {
+				req.Validators = v
+			}
+		}
+	}
+	res, err := r.f.Fetch(ctx, req)
 	now := r.now()
 	if err != nil {
 		if handled, end, abort := r.handleStop(ctx, s, err); handled {
@@ -464,10 +521,27 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 	case res.Status == http.StatusNotFound || res.Status == http.StatusGone:
 		return "", record(state.FetchOutcome{Kind: state.FetchMissing, HTTPStatus: res.Status,
 			NextFetchAt: r.notBefore(roundUpSecond(now.Add(missingRevisit)))})
+	case res.Status == http.StatusNotModified && err == nil && res.URL == u.URL && u.Kind == state.URLKindHymn:
+		out := state.FetchOutcome{Kind: state.FetchNotModified, HTTPStatus: http.StatusNotModified,
+			NextFetchAt: r.notBefore(roundUpSecond(now.Add(hymnRevisit)))}
+		if res.Validators.URL == u.URL {
+			out.ETag, out.LastModified = res.Validators.ETag, res.Validators.LastModified
+		}
+		r.sum.NotModified++
+		return "", record(out)
 	case res.Status != http.StatusOK || err != nil:
 		return failure(responseStatus(res.Status), backoff(now, u.FailureCount))
 	}
 	return "", r.handleOK(ctx, s, u, res, now)
+}
+
+// hintUnchanged reports whether a fresh feed/sitemap hint says the hymn has not
+// changed since its last successful fetch.
+func (r *liveRun) hintUnchanged(u state.URLState) bool {
+	now := r.now()
+	lastOK := u.LastFetchKind == state.FetchSuccess || u.LastFetchKind == state.FetchNotModified
+	return lastOK && !u.ListedUpdatedAt.IsZero() && !u.ListedUpdatedAt.After(u.LastSuccessAt) &&
+		now.Sub(u.ListedSeenAt) <= hintFreshness && now.Sub(u.LastSuccessAt) < maxSkipAge
 }
 
 // handleOK stores a 200 response according to the queued URL's kind.
@@ -488,7 +562,7 @@ func (r *liveRun) handleOK(ctx context.Context, s *liveSource, u state.URLState,
 	// Redirect: index the final page under its own URL, and retire the original.
 	r.logger.Info("hymn URL redirected", "source", s.ID, "from", u.URL, "to", final)
 	if r.f.InScope(final) && s.Rules.Classify(final) == sources.LinkPage {
-		id, err := r.queue(ctx, s, final, state.URLKindHymn, now)
+		id, err := r.queue(ctx, s, final, state.URLKindHymn, now, time.Time{})
 		if err != nil {
 			return err
 		}
@@ -524,7 +598,7 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 		out.ETag, out.LastModified = res.Validators.ETag, res.Validators.LastModified
 	}
 	err = r.store.SaveHymnFetch(ctx, state.Hymn{SourceID: s.ID, URL: res.URL, Title: page.Title, Lyrics: page.Text,
-		ParserVersion: extract.Version}, out)
+		ParserVersion: s.parserVersion}, out)
 	if err != nil {
 		return err
 	}
@@ -551,10 +625,10 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 		}
 		r.sum.Skipped += int64(found.Skipped)
 		for _, l := range found.Follow {
-			links = append(links, discovered{l, state.URLKindListing})
+			links = append(links, discovered{url: l, kind: state.URLKindListing})
 		}
 		for _, l := range found.Pages {
-			links = append(links, discovered{l, state.URLKindHymn})
+			links = append(links, discovered{url: l, kind: state.URLKindHymn})
 		}
 	default:
 		found, err := sources.ParseDiscoveryXML(base, bytes.NewReader(res.Body))
@@ -563,15 +637,15 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 		}
 		r.sum.Skipped += int64(found.Skipped)
 		for _, l := range found.Sitemaps {
-			links = append(links, discovered{l.URL, state.URLKindSitemap})
+			links = append(links, discovered{url: l.URL, kind: state.URLKindSitemap})
 		}
 		for _, l := range found.Pages {
 			// XML entries are not filtered by LinkRules, so classify them here.
 			switch s.Rules.Classify(l.URL) {
 			case sources.LinkPage:
-				links = append(links, discovered{l.URL, state.URLKindHymn})
+				links = append(links, discovered{url: l.URL, kind: state.URLKindHymn, updated: l.Updated})
 			case sources.LinkFollow:
-				links = append(links, discovered{l.URL, state.URLKindListing})
+				links = append(links, discovered{url: l.URL, kind: state.URLKindListing})
 			default:
 				r.sum.Skipped++
 			}
@@ -582,7 +656,7 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 		}
 	}
 	for _, l := range links {
-		if _, err := r.queue(ctx, s, l.url, l.kind, now); err != nil {
+		if _, err := r.queue(ctx, s, l.url, l.kind, now, l.updated); err != nil {
 			return err
 		}
 	}
@@ -590,7 +664,10 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 		FetchedAt: now, NextFetchAt: r.notBefore(roundUpSecond(now.Add(discoveryRevisit)))})
 }
 
-type discovered struct{ url, kind string }
+type discovered struct {
+	url, kind string
+	updated   time.Time
+}
 
 // decodeHTML returns a UTF-8 reader; valid UTF-8 is trusted over the declared charset.
 func decodeHTML(body []byte, contentType string) (io.Reader, error) {

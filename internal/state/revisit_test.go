@@ -246,3 +246,104 @@ func TestQueueURLConflictIsSentinel(t *testing.T) {
 		}
 	}
 }
+
+func TestQueueURLKeepsNewestListedHint(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, syntheticSource)
+	url := syntheticSource.Origin + "/hymn/1"
+	now := unixTime(300)
+	first := URLSeed{SourceID: syntheticSource.ID, URL: url, Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: now,
+		ListedUpdatedAt: unixTime(200), ListedSeenAt: unixTime(250)}
+	id := queueTestURL(t, s, first)
+	got := mustURL(t, s, url)
+	if !got.ListedUpdatedAt.Equal(unixTime(200)) || !got.ListedSeenAt.Equal(unixTime(250)) {
+		t.Fatalf("first hint not stored: %+v", got)
+	}
+	wantSchedule := func(step string, got URLState) {
+		t.Helper()
+		if !got.NextFetchAt.Equal(now) || !got.DiscoveredAt.Equal(now) || got.Status != "pending" {
+			t.Fatalf("%s changed the schedule: %+v", step, got)
+		}
+	}
+	wantHint := func(step string, got URLState, updated, seen int64) {
+		t.Helper()
+		if !got.ListedUpdatedAt.Equal(unixTime(updated)) || !got.ListedSeenAt.Equal(unixTime(seen)) {
+			t.Fatalf("%s hint = %v / %v, want %v / %v", step, got.ListedUpdatedAt, got.ListedSeenAt,
+				unixTime(updated), unixTime(seen))
+		}
+	}
+
+	older := first
+	older.DiscoveredAt, older.NextFetchAt = now.Add(time.Hour), now.Add(time.Hour)
+	older.ListedUpdatedAt, older.ListedSeenAt = unixTime(100), unixTime(400)
+	if got := queueTestURL(t, s, older); got != id {
+		t.Fatalf("requeue got ID %d, want %d", got, id)
+	}
+	got = mustURL(t, s, url)
+	wantHint("older updated, newer seen", got, 200, 400)
+	wantSchedule("older updated, newer seen", got)
+
+	newer := older
+	newer.ListedUpdatedAt, newer.ListedSeenAt = unixTime(500), unixTime(300)
+	queueTestURL(t, s, newer)
+	got = mustURL(t, s, url)
+	wantHint("newer updated, older seen", got, 500, 400)
+	wantSchedule("newer updated, older seen", got)
+
+	plain := older
+	plain.ListedUpdatedAt, plain.ListedSeenAt = time.Time{}, time.Time{}
+	queueTestURL(t, s, plain)
+	got = mustURL(t, s, url)
+	wantHint("no hint", got, 500, 400)
+	wantSchedule("no hint", got)
+}
+
+func TestQueueURLRejectsPartialListedHint(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, syntheticSource)
+	url := syntheticSource.Origin + "/hymn/1"
+	now := unixTime(300)
+	for _, seed := range []URLSeed{
+		{ListedUpdatedAt: unixTime(200)},
+		{ListedSeenAt: unixTime(250)},
+	} {
+		seed.SourceID, seed.URL, seed.Kind = syntheticSource.ID, url, URLKindHymn
+		seed.DiscoveredAt, seed.NextFetchAt = now, now
+		if _, err := s.QueueURL(t.Context(), seed); err == nil {
+			t.Fatalf("accepted partial hint %+v", seed)
+		}
+	}
+	if _, err := s.ReadURL(t.Context(), url); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("partial hint stored a URL: %v", err)
+	}
+}
+
+func TestDeferURLChangesOnlySchedule(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, syntheticSource)
+	h := fixtureHymn()
+	now := unixTime(300)
+	if err := s.SaveHymnFetch(t.Context(), h, FetchOutcome{Kind: FetchSuccess, FetchedAt: now,
+		NextFetchAt: now.Add(time.Hour), HTTPStatus: 200, ETag: `"v1"`}); err != nil {
+		t.Fatal(err)
+	}
+	before := mustURL(t, s, h.URL)
+	next := now.Add(30 * 24 * time.Hour)
+	if err := s.DeferURL(t.Context(), before.ID, next); err != nil {
+		t.Fatal(err)
+	}
+	want := before
+	want.NextFetchAt = next
+	if got := mustURL(t, s, h.URL); got != want {
+		t.Fatalf("defer changed more than the schedule:\n%+v\nwant\n%+v", got, want)
+	}
+	if err := s.DeferURL(t.Context(), before.ID+1000, next); err == nil {
+		t.Fatal("deferred an unknown URL")
+	}
+	if err := s.DeferURL(t.Context(), before.ID, time.Time{}); err == nil {
+		t.Fatal("accepted a zero deferred time")
+	}
+	if got := mustURL(t, s, h.URL); got != want {
+		t.Fatalf("rejected defer changed the URL: %+v", got)
+	}
+}
