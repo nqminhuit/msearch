@@ -226,31 +226,52 @@ func fixtureHandler(t *testing.T, extra func(sourceID, origin string) state.Hymn
 func TestFixtureToIndexToWeb(t *testing.T) {
 	reader, h := fixtureHandler(t, nil)
 	wantStatus(t, get(h, "/readyz"), http.StatusOK)
+	meta := reader.Metadata()
+	hostURL, err := url.Parse(meta.SourceOrigin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const fullLyrics = "Khổ 1 Con treo mảnh trăng nhỏ Trên nhánh lá vừa mưa Điệp khúc Xin Mẹ hong giùm ánh bạc Cho khu vườn bớt thưa"
+	manhTrang := meta.SourceOrigin + "/hymns/manh-trang"
 	for _, q := range []string{"duc me", "Đức Mẹ"} {
 		w := get(h, "/?"+url.Values{"q": {q}, "source": {"synthetic"}, "category": {"Đức Mẹ"}}.Encode())
 		wantStatus(t, w, http.StatusOK)
 		if ct := w.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
 			t.Fatalf("unexpected HTML Content-Type: %s", ct)
 		}
-		for _, want := range []string{"Mảnh Trăng Dành Đức Mẹ", "Bút Lam Mơ", "Mực Khói", "Con treo mảnh trăng nhỏ", "<html lang=\"vi\">", "<span class=\"address\">" + reader.Metadata().SourceOrigin} {
+		for _, want := range []string{"Mảnh Trăng Dành Đức Mẹ", "Bút Lam Mơ", "Mực Khói", "Con treo mảnh trăng nhỏ", "<html lang=\"vi\">", `<p class="domain">` + hostURL.Hostname() + `</p>`} {
 			if !strings.Contains(w.Body.String(), want) {
 				t.Errorf("query %q: missing %q", q, want)
 			}
 		}
-		if strings.Contains(w.Body.String(), "Trên nhánh lá vừa mưa") {
-			t.Error("full lyric leaked into a search result")
+		if strings.Contains(w.Body.String(), fullLyrics) {
+			t.Error("full lyrics leaked into a search result")
 		}
-		inspectHTML(t, w, nil)
+		var links, marks int
+		inspectHTML(t, w, meta.SourceOrigin, func(n *html.Node) {
+			switch {
+			case n.Data == "a" && attr(n, "href") == manhTrang && attr(n, "rel") == "noopener noreferrer":
+				links++
+			case n.Data == "mark":
+				marks++
+			case n.Data == "p" && attr(n, "class") == "snippet":
+				if words := len(strings.Fields(textContent(n))); words > search.SnippetTokens+2 {
+					t.Errorf("query %q: snippet has %d words, want at most %d", q, words, search.SnippetTokens+2)
+				}
+			}
+		})
+		if links == 0 || marks == 0 {
+			t.Errorf("query %q: source links = %d, highlights = %d; want both", q, links, marks)
+		}
 	}
 	w := get(h, "/about")
 	wantStatus(t, w, http.StatusOK)
-	meta := reader.Metadata()
 	for _, want := range []string{meta.ContentID, meta.BuiltAt.Format(time.RFC3339), meta.SourceOrigin, "<dd>14</dd>"} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("/about missing metadata %q", want)
 		}
 	}
-	inspectHTML(t, w, nil)
+	inspectHTML(t, w, "", nil)
 	w = get(h, "/?q="+url.QueryEscape(strings.Repeat("x ", 13)))
 	wantStatus(t, w, http.StatusBadRequest)
 	if !strings.Contains(w.Body.String(), "12 từ") {
@@ -264,7 +285,7 @@ func TestHostileStoredTextAndQuery(t *testing.T) {
 	reader, h := fixtureHandler(t, func(id, origin string) state.Hymn {
 		return state.Hymn{
 			SourceID: id, URL: origin + `/hymns/hostile?a=1&x=%22%3E%3Csvg%3E`, Title: "Bài thử " + hostile,
-			Composer: `<svg onload=alert(9)>`, OpeningLine: opening, Lyrics: "full-lyric-do-not-render",
+			Composer: `<svg onload=alert(9)>`, OpeningLine: opening, Lyrics: "<b>lời</b> " + hostile,
 			Categories: []string{hostile}, Assets: []state.Asset{{URL: origin + `/asset?x=%22%3E%3Csvg%3E`, Type: "score", Label: hostile}},
 			ParserVersion: "test",
 		}
@@ -274,18 +295,24 @@ func TestHostileStoredTextAndQuery(t *testing.T) {
 	if w.Header().Get("Content-Security-Policy") == "" || w.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatalf("missing security headers: %v", w.Header())
 	}
-	for _, want := range []string{"Bài thử &#34;&gt;&lt;img", "&lt;script&gt;", "&lt;svg onload=", reader.Metadata().SourceOrigin + "/asset?x=", "a=1&amp;x="} {
+	for _, want := range []string{"Bài thử &#34;&gt;&lt;img", "&lt;script&gt;", "&lt;svg onload=", reader.Metadata().SourceOrigin + "/asset?x=", "a=1&amp;x=", "&lt;b&gt;lời&lt;/b&gt;"} {
 		if !strings.Contains(w.Body.String(), want) {
 			t.Errorf("missing escaped or inert text %q\n%s", want, w.Body)
 		}
 	}
-	if strings.Contains(w.Body.String(), "full-lyric-do-not-render") {
-		t.Error("full lyric leaked into a search result")
-	}
 	var found bool
-	inspectHTML(t, w, func(n *html.Node) {
-		if n.Data == "input" && attr(n, "name") == "q" {
+	inspectHTML(t, w, reader.Metadata().SourceOrigin, func(n *html.Node) {
+		switch {
+		case n.Data == "input" && attr(n, "name") == "q":
 			found = attr(n, "value") == hostile
+		case n.Data == "b":
+			t.Error("stored lyric markup rendered as an element")
+		case n.Data == "p" && attr(n, "class") == "snippet":
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && c.Data != "mark" {
+					t.Errorf("unexpected %s element inside snippet", c.Data)
+				}
+			}
 		}
 	})
 	if !found {
@@ -304,7 +331,7 @@ func TestPaginationUsesLocalURLAndPreservesFilters(t *testing.T) {
 	w := get(h, "/?"+url.Values{"q": {"Đức Mẹ"}, "source": {"synthetic"}, "category": {category}, "page": {"2"}}.Encode())
 	wantStatus(t, w, http.StatusOK)
 	links := map[string]string{}
-	inspectHTML(t, w, func(n *html.Node) {
+	inspectHTML(t, w, "", func(n *html.Node) {
 		rel := attr(n, "rel")
 		if n.Data == "a" && (rel == "prev" || rel == "next") {
 			u, err := url.Parse(attr(n, "href"))
@@ -323,7 +350,8 @@ func TestPaginationUsesLocalURLAndPreservesFilters(t *testing.T) {
 	}
 }
 
-func inspectHTML(t *testing.T, w *httptest.ResponseRecorder, check func(*html.Node)) {
+// inspectHTML checks the page is local except source links under origin, which may be empty.
+func inspectHTML(t *testing.T, w *httptest.ResponseRecorder, origin string, check func(*html.Node)) {
 	t.Helper()
 	doc, err := html.Parse(strings.NewReader(w.Body.String()))
 	if err != nil {
@@ -337,6 +365,9 @@ func inspectHTML(t *testing.T, w *httptest.ResponseRecorder, check func(*html.No
 				t.Errorf("unexpected element %s", n.Data)
 			}
 			for _, a := range n.Attr {
+				if a.Key == "href" && isSourceLink(n, a.Val, origin) {
+					continue
+				}
 				switch a.Key {
 				case "href", "src", "action", "formaction", "srcset":
 					u, err := url.Parse(a.Val)
@@ -367,4 +398,23 @@ func attr(n *html.Node, key string) string {
 		}
 	}
 	return ""
+}
+
+func isSourceLink(n *html.Node, href, origin string) bool {
+	if origin == "" || n.Data != "a" || attr(n, "rel") != "noopener noreferrer" || !strings.HasPrefix(href, origin+"/") {
+		return false
+	}
+	u, err := url.Parse(href)
+	return err == nil && u.Scheme == "https" && u.Host != ""
+}
+
+func textContent(n *html.Node) string {
+	if n.Type == html.TextNode {
+		return n.Data
+	}
+	var b strings.Builder
+	for c := n.FirstChild; c != nil; c = c.NextSibling {
+		b.WriteString(textContent(c))
+	}
+	return b.String()
 }

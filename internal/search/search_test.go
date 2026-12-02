@@ -5,9 +5,49 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
+
+func TestParseSnippet(t *testing.T) {
+	for _, tt := range []struct {
+		name, raw string
+		want      []SnippetPart
+	}{
+		{"empty", "", nil},
+		{"whitespace only", "  \n ", nil},
+		{"highlight", "a \x01b\x02 c", []SnippetPart{{"a ", false}, {"b", true}, {" c", false}}},
+		{"repeated highlights", "…xin \x01Mẹ\x02 hong, \x01Đức\x02 \x01Mẹ\x02…", []SnippetPart{
+			{"…xin ", false}, {"Mẹ", true}, {" hong, ", false}, {"Đức", true}, {" ", false}, {"Mẹ", true}, {"…", false},
+		}},
+		{"whitespace collapses across lines", "Khổ 1\nCon \x01treo\x02\n\nmảnh", []SnippetPart{
+			{"Khổ 1 Con ", false}, {"treo", true}, {" mảnh", false},
+		}},
+		{"trimmed edges", " \x01a\x02 ", []SnippetPart{{"a", true}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseSnippet(tt.raw); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("parseSnippet(%q) = %#v, want %#v", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseSnippetToleratesStrayMarkers(t *testing.T) {
+	if got := (Result{Snippet: parseSnippet("a\x02b\x01c")}).SnippetText(); got != "abc" {
+		t.Fatalf("SnippetText() = %q, want %q", got, "abc")
+	}
+}
+
+func TestSnippetText(t *testing.T) {
+	if got := (Result{Snippet: parseSnippet("x \x01y\x02 z")}).SnippetText(); got != "x y z" {
+		t.Fatalf("SnippetText() = %q, want %q", got, "x y z")
+	}
+	if got := (Result{}).SnippetText(); got != "" {
+		t.Fatalf("empty SnippetText() = %q, want empty", got)
+	}
+}
 
 func TestMatchExpression(t *testing.T) {
 	if got, want := matchExpression([]string{`alpha`, `b"eta`, `OR`}), `"alpha" AND "b""eta" AND "OR"`; got != want {
