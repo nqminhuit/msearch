@@ -62,6 +62,9 @@ type Source struct {
 	UserAgent string      `json:"user_agent,omitempty"`
 	Seeds     []string    `json:"seeds,omitempty"`
 	Sitemaps  SitemapMode `json:"sitemaps,omitempty"`
+	// SitemapURLs are sitemap, sitemap-index or feed URLs fetched as XML
+	// discovery, in addition to robots hints.
+	SitemapURLs []string `json:"sitemap_urls,omitempty"`
 	// Pages selects indexable pages; Follow selects listing pages whose links
 	// are followed (nil Follow follows none). Config only compiles them; the
 	// discovery stage matches each with an unanchored MatchString against a
@@ -107,9 +110,9 @@ func (src Source) validateSynthetic() error {
 	if !AllowsMode(src.ID, src.LyricMode) {
 		return errors.New(`lyric_mode must be "synthetic" or "metadata-only"`)
 	}
-	if src.UserAgent != "" || len(src.Seeds) > 0 || src.Sitemaps != "" || src.Follow != nil ||
+	if src.UserAgent != "" || len(src.Seeds) > 0 || src.Sitemaps != "" || len(src.SitemapURLs) > 0 || src.Follow != nil ||
 		src.Pages != nil || len(src.Content) > 0 || len(src.Exclude) > 0 {
-		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, follow, pages, content or exclude")
+		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, sitemap_urls, follow, pages, content or exclude")
 	}
 	return nil
 }
@@ -128,14 +131,26 @@ func (src Source) validateWeb() error {
 	if err := validUserAgent(src.UserAgent); err != nil {
 		return err
 	}
-	if err := validSeeds(src.Seeds, host); err != nil {
+	if err := validURLs("seeds", src.Seeds, host); err != nil {
 		return err
+	}
+	if err := validURLs("sitemap_urls", src.SitemapURLs, host); err != nil {
+		return err
+	}
+	seeds := map[string]bool{}
+	for _, seed := range src.Seeds {
+		seeds[seed] = true
+	}
+	for _, u := range src.SitemapURLs {
+		if seeds[u] {
+			return fmt.Errorf("%q is in both seeds and sitemap_urls", u)
+		}
 	}
 	if src.Sitemaps != "" && src.Sitemaps != SitemapsRobots {
 		return errors.New(`sitemaps must be "" or "robots"`)
 	}
-	if len(src.Seeds) == 0 && src.Sitemaps == "" {
-		return errors.New("seeds or sitemaps is required")
+	if len(src.Seeds) == 0 && src.Sitemaps == "" && len(src.SitemapURLs) == 0 {
+		return errors.New("seeds, sitemaps or sitemap_urls is required")
 	}
 	if src.Pages == nil {
 		return errors.New("pages is required")
@@ -218,21 +233,21 @@ func validUserAgent(ua string) error {
 	return nil
 }
 
-func validSeeds(seeds []string, host string) error {
-	if len(seeds) > maxSeeds {
-		return fmt.Errorf("seeds has more than %d entries", maxSeeds)
+func validURLs(name string, urls []string, host string) error {
+	if len(urls) > maxSeeds {
+		return fmt.Errorf("%s has more than %d entries", name, maxSeeds)
 	}
 	seen := map[string]bool{}
-	for _, seed := range seeds {
-		if seen[seed] {
-			return fmt.Errorf("seeds repeats %q", seed)
+	for _, raw := range urls {
+		if seen[raw] {
+			return fmt.Errorf("%s repeats %q", name, raw)
 		}
-		seen[seed] = true
-		u, err := url.Parse(seed)
-		if err != nil || u.String() != seed || u.Scheme != "https" || u.Host != host ||
+		seen[raw] = true
+		u, err := url.Parse(raw)
+		if err != nil || u.String() != raw || u.Scheme != "https" || u.Host != host ||
 			u.User != nil || u.Fragment != "" || u.Port() != "" || !strings.HasPrefix(u.Path, "/") ||
-			strings.ContainsAny(seed, " \\") || strings.ContainsFunc(seed, unicode.IsControl) {
-			return fmt.Errorf("seed %q must be a canonical https URL on the origin host", seed)
+			strings.ContainsAny(raw, " \\") || strings.ContainsFunc(raw, unicode.IsControl) {
+			return fmt.Errorf("%s %q must be a canonical https URL on the origin host", strings.TrimSuffix(name, "s"), raw)
 		}
 	}
 	return nil
@@ -280,18 +295,19 @@ func Load(r io.Reader) (Config, error) {
 func decodeSource(raw json.RawMessage) (Source, error) {
 	var src Source
 	var userAgent, sitemaps, follow, pages *string
-	var seeds, content, exclude *[]string
+	var seeds, sitemapURLs, content, exclude *[]string
 	err := decodeObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
-		"id":         &src.ID,
-		"origin":     &src.Origin,
-		"lyric_mode": &src.LyricMode,
-		"user_agent": &userAgent,
-		"seeds":      &seeds,
-		"sitemaps":   &sitemaps,
-		"follow":     &follow,
-		"pages":      &pages,
-		"content":    &content,
-		"exclude":    &exclude,
+		"id":           &src.ID,
+		"origin":       &src.Origin,
+		"lyric_mode":   &src.LyricMode,
+		"user_agent":   &userAgent,
+		"seeds":        &seeds,
+		"sitemaps":     &sitemaps,
+		"sitemap_urls": &sitemapURLs,
+		"follow":       &follow,
+		"pages":        &pages,
+		"content":      &content,
+		"exclude":      &exclude,
 	})
 	if err != nil {
 		return Source{}, err
@@ -302,7 +318,7 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 	if err := json.Unmarshal(raw, &present); err != nil {
 		return Source{}, err
 	}
-	for _, name := range []string{"user_agent", "seeds", "sitemaps", "follow", "pages", "content", "exclude"} {
+	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "content", "exclude"} {
 		if v, ok := present[name]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return Source{}, fmt.Errorf("field %q must not be null", name)
 		}
@@ -315,6 +331,9 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 	}
 	if seeds != nil {
 		src.Seeds = *seeds
+	}
+	if sitemapURLs != nil {
+		src.SitemapURLs = *sitemapURLs
 	}
 	for _, p := range []struct {
 		name string

@@ -58,6 +58,7 @@ type LiveSource struct {
 	LyricMode        config.LyricMode
 	ConfigHash       string
 	Seeds            []string
+	SitemapURLs      []string
 	RobotsSitemaps   bool
 	Rules            sources.LinkRules
 	Content, Exclude []config.Selector
@@ -265,6 +266,15 @@ func (r *liveRun) seed(ctx context.Context) (string, error) {
 				kind = state.URLKindHymn
 			}
 			if _, err := r.queue(ctx, s, seed, kind, now, time.Time{}); err != nil {
+				return "", err
+			}
+		}
+		for _, sm := range s.SitemapURLs {
+			if !r.f.InScope(sm) {
+				r.logger.Warn("sitemap URL is outside the source scope; skipped", "source", s.ID, "url", sm)
+				continue
+			}
+			if _, err := r.queue(ctx, s, sm, state.URLKindSitemap, now, time.Time{}); err != nil {
 				return "", err
 			}
 		}

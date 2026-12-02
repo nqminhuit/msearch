@@ -102,7 +102,7 @@ func TestRobotsDispositionBeforeContent(t *testing.T) {
 		{"gone", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(410) }, nil, false},
 		{"review", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }, ErrRobotsUnavailable, true},
 		{"malformed", func(w http.ResponseWriter, _ *http.Request) {
-			fixtureRobots(w, "User-agent: *\nAllow: /without-final-line")
+			fixtureRobots(w, "User-agent: *\nDisallow /admin\n")
 		}, ErrRobotsUnavailable, false},
 		{"unsolicited 304", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(304) }, ErrRobotsUnavailable, false},
 		{"redirect prohibited", func(w http.ResponseWriter, r *http.Request) {
@@ -150,6 +150,30 @@ func TestRobotsDispositionBeforeContent(t *testing.T) {
 				t.Fatalf("robots calls = %d", robotCalls.Load())
 			}
 		})
+	}
+}
+
+func TestRobotsWithoutFinalLineBreakGatesContent(t *testing.T) {
+	var content atomic.Int32
+	srv, cfg, _, opt := offlineFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			fixtureRobots(w, "User-agent: *\nDisallow: /approved/secret")
+			return
+		}
+		content.Add(1)
+		fixtureHTML(w, "<p>fixture</p>")
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	f := testFetcher(t, s, "run", cfg, opt)
+	result, err := fetchHTML(t, f, srv.URL+"/approved/hymn")
+	if err != nil || result.Status != 200 || string(result.Body) != "<p>fixture</p>" {
+		t.Fatalf("allowed fetch: %+v, %v", result, err)
+	}
+	if _, err := fetchHTML(t, f, srv.URL+"/approved/secret/page"); !errors.Is(err, ErrRobotsDisallowed) {
+		t.Fatalf("disallowed fetch returned %v, want %v", err, ErrRobotsDisallowed)
+	}
+	if got := content.Load(); got != 1 {
+		t.Fatalf("content requests = %d, want 1", got)
 	}
 }
 

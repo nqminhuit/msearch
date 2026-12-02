@@ -244,6 +244,23 @@ func TestWebConfigMapsToLiveRun(t *testing.T) {
 	}
 }
 
+func TestWebConfigPassesSitemapURLs(t *testing.T) {
+	calls := stubRunLive(t)
+	const sitemapURL = "https://dieuca.net/sitemap.xml"
+	cfg := writeConfig(t, `{"sources":[{"id":"dieuca","origin":"https://dieuca.net","lyric_mode":"metadata-only",`+
+		`"user_agent":"msearch/0.1 (+local)","sitemap_urls":["`+sitemapURL+`"],"pages":"^/nhac/\\d+-"}]}`)
+	args := []string{"-config", cfg, "-state", filepath.Join(t.TempDir(), "state.sqlite")}
+	if err := run(t.Context(), args, io.Discard, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || len((*calls)[0].Sources) != 1 {
+		t.Fatalf("live calls = %+v, want one call with one source", *calls)
+	}
+	if got, want := (*calls)[0].Sources[0].SitemapURLs, []string{sitemapURL}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sitemap urls = %q; want %q", got, want)
+	}
+}
+
 func TestLiveModeRejectsInvalidFlagsAndSources(t *testing.T) {
 	calls := stubRunLive(t)
 	dir := t.TempDir()
