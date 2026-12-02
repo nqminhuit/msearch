@@ -1,4 +1,4 @@
-// Package web renders the local, synthetic-only hymn search demo.
+// Package web renders the local hymn search.
 package web
 
 import (
@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -82,6 +83,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/about":
 		data := aboutView{Ready: h.find != nil, Meta: h.meta}
 		if data.Ready {
+			for id, origin := range h.meta.SourceOrigins {
+				data.Sources = append(data.Sources, aboutSource{ID: id, Origin: origin, Count: h.meta.SourceCounts[id]})
+			}
+			sort.Slice(data.Sources, func(i, j int) bool { return data.Sources[i].ID < data.Sources[j].ID })
 			data.BuiltAt = h.meta.BuiltAt.UTC().Format(time.RFC3339)
 		}
 		render(w, http.StatusOK, "about", data)
@@ -110,6 +115,12 @@ type aboutView struct {
 	Ready   bool
 	Meta    snapshot.Metadata
 	BuiltAt string
+	Sources []aboutSource
+}
+
+type aboutSource struct {
+	ID, Origin string
+	Count      int
 }
 
 func (h *handler) serveSearch(w http.ResponseWriter, r *http.Request) {

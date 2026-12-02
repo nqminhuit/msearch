@@ -21,11 +21,32 @@ type LyricMode string
 const (
 	LyricModeSynthetic    LyricMode = "synthetic"
 	LyricModeMetadataOnly LyricMode = "metadata-only"
+	LyricModeText         LyricMode = "text"
 )
 
 // Valid reports whether m is an explicitly supported source mode.
 func (m LyricMode) Valid() bool {
-	return m == LyricModeSynthetic || m == LyricModeMetadataOnly
+	return m == LyricModeSynthetic || m == LyricModeMetadataOnly || m == LyricModeText
+}
+
+// AllowsMode reports whether a source with this ID may use the given lyric mode.
+func AllowsMode(id string, mode LyricMode) bool {
+	if id == SyntheticSourceID {
+		return mode == LyricModeSynthetic || mode == LyricModeMetadataOnly
+	}
+	return webIDPattern.MatchString(id) && (mode == LyricModeMetadataOnly || mode == LyricModeText)
+}
+
+// ValidSourceOrigin reports whether origin is a legal origin for the source ID.
+func ValidSourceOrigin(id, origin string) bool {
+	if id == SyntheticSourceID {
+		return isSyntheticOrigin(origin)
+	}
+	if !webIDPattern.MatchString(id) {
+		return false
+	}
+	_, ok := webHost(origin)
+	return ok
 }
 
 type Config struct {
@@ -83,7 +104,7 @@ func (src Source) validateSynthetic() error {
 	if !isSyntheticOrigin(src.Origin) {
 		return errors.New("origin must be https:// followed by a lowercase DNS name under .invalid, with no port or other URL parts")
 	}
-	if !src.LyricMode.Valid() {
+	if !AllowsMode(src.ID, src.LyricMode) {
 		return errors.New(`lyric_mode must be "synthetic" or "metadata-only"`)
 	}
 	if src.UserAgent != "" || len(src.Seeds) > 0 || src.Sitemaps != "" || src.Follow != nil ||
@@ -101,8 +122,8 @@ func (src Source) validateWeb() error {
 	if !ok {
 		return errors.New("origin must be https:// followed by a lowercase DNS name with at least two labels, with no port or other URL parts")
 	}
-	if src.LyricMode != LyricModeMetadataOnly {
-		return errors.New(`lyric_mode must be "metadata-only"`)
+	if !AllowsMode(src.ID, src.LyricMode) {
+		return errors.New(`lyric_mode must be "metadata-only" or "text"`)
 	}
 	if err := validUserAgent(src.UserAgent); err != nil {
 		return err

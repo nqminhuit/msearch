@@ -20,8 +20,8 @@ import (
 // caller-assigned key; ConfigHash is a nonblank, caller-computed fingerprint.
 // Origin must be an HTTP(S) scheme and authority without a path or credentials.
 // LyricMode is immutable for a source ID. For legacy Go callers only, an empty
-// mode selects synthetic; a metadata-only source must pass its mode on every
-// upsert.
+// mode selects synthetic; any other source must pass its mode on every upsert.
+// Synthetic and text sources keep lyrics; metadata-only sources drop them.
 type Source struct {
 	ID         string
 	Origin     string
@@ -131,7 +131,7 @@ func upsertHymn(ctx context.Context, tx *sql.Tx, h Hymn, now int64) (int64, erro
 	switch mode {
 	case config.LyricModeMetadataOnly:
 		h.OpeningLine, h.Lyrics, h.Assets = "", "", nil
-	case config.LyricModeSynthetic:
+	case config.LyricModeSynthetic, config.LyricModeText:
 	default:
 		return 0, errors.New("state: invalid stored source lyric mode")
 	}
@@ -221,9 +221,9 @@ func readActiveHymns(ctx context.Context, reader interface {
 	// Do not return excluded fields even if a metadata-only row was populated
 	// outside the Store API. Only the v1 schema has an implicit mode.
 	fields := `s.lyric_mode,
-		CASE WHEN s.lyric_mode = 'synthetic' THEN h.opening_line ELSE '' END,
-		CASE WHEN s.lyric_mode = 'synthetic' THEN h.lyrics ELSE '' END,
-		CASE WHEN s.lyric_mode = 'synthetic' THEN h.assets_json ELSE '[]' END`
+		CASE WHEN s.lyric_mode IN ('synthetic', 'text') THEN h.opening_line ELSE '' END,
+		CASE WHEN s.lyric_mode IN ('synthetic', 'text') THEN h.lyrics ELSE '' END,
+		CASE WHEN s.lyric_mode IN ('synthetic', 'text') THEN h.assets_json ELSE '[]' END`
 	if legacy {
 		fields = `'synthetic', h.opening_line, h.lyrics, h.assets_json`
 	}

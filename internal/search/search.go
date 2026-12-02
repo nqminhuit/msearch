@@ -18,7 +18,6 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 
-	"msearch/internal/config"
 	"msearch/internal/index/snapshot"
 	"msearch/internal/normalize"
 )
@@ -186,6 +185,7 @@ func (i *Index) Close() error { return i.db.Close() }
 func (i *Index) Metadata() snapshot.Metadata {
 	m := i.meta
 	m.SourceCounts = maps.Clone(m.SourceCounts)
+	m.SourceOrigins = maps.Clone(m.SourceOrigins)
 	return m
 }
 
@@ -278,11 +278,12 @@ func (i *Index) find(ctx context.Context, match, source, category string, limit,
 		if err := json.Unmarshal([]byte(assets), &r.Assets); err != nil {
 			return nil, fmt.Errorf("search: decode assets: %w", err)
 		}
-		if r.SourceID != config.SyntheticSourceID || strings.ContainsRune(r.URL, '#') || !snapshot.SameOriginLink(r.URL, i.meta.SourceOrigin) {
+		origin, ok := i.meta.SourceOrigins[r.SourceID]
+		if !ok || strings.ContainsRune(r.URL, '#') || !snapshot.SameOriginLink(r.URL, origin) {
 			return nil, errors.New("search: invalid result source")
 		}
 		for _, asset := range r.Assets {
-			if !snapshot.SameOriginLink(asset.URL, i.meta.SourceOrigin) {
+			if !snapshot.SameOriginLink(asset.URL, origin) {
 				return nil, errors.New("search: invalid result asset URL")
 			}
 		}

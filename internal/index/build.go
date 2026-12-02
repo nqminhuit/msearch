@@ -26,7 +26,7 @@ import (
 
 // BuilderVersion identifies the builder implementation independently of the
 // search format version.
-const BuilderVersion = "2"
+const BuilderVersion = "3"
 
 type Metadata = snapshot.Metadata
 
@@ -147,16 +147,31 @@ func prepare(ctx context.Context, hymns []state.ActiveHymn) ([]document, Metadat
 	meta := Metadata{
 		SchemaVersion: snapshot.SchemaVersion, NormalizationVersion: normalize.Version,
 		BuilderVersion: BuilderVersion, BuiltAt: time.Now().UTC(), DocumentCount: len(hymns),
-		SourceOrigin: hymns[0].Origin, SourceCounts: map[string]int{},
+		SourceCounts: map[string]int{},
 	}
-	if !snapshot.SyntheticOrigin(meta.SourceOrigin) {
-		return nil, Metadata{}, errors.New("index: source must have a canonical HTTPS .invalid origin")
+	origins := map[string]string{}
+	for _, h := range hymns {
+		if !config.ValidSourceOrigin(h.SourceID, h.Origin) {
+			return nil, Metadata{}, fmt.Errorf("index: source %q has an invalid origin", h.SourceID)
+		}
+		if prev, ok := origins[h.SourceID]; ok && prev != h.Origin {
+			return nil, Metadata{}, fmt.Errorf("index: source %q has conflicting origins", h.SourceID)
+		}
+		origins[h.SourceID] = h.Origin
 	}
+	byOrigin := map[string]bool{}
+	for _, origin := range origins {
+		if byOrigin[origin] {
+			return nil, Metadata{}, errors.New("index: sources share an origin")
+		}
+		byOrigin[origin] = true
+	}
+	meta.SourceOrigins = origins
 	// Hash the format versions and exact stored display/search fields in stable
 	// ID order, not parser versions, dates, builder versions or state hashes.
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
-	if err := enc.Encode([]any{"hymn-index-content", meta.SchemaVersion, meta.NormalizationVersion, meta.SourceOrigin}); err != nil {
+	if err := enc.Encode([]any{"hymn-index-content", meta.SchemaVersion, meta.NormalizationVersion, origins}); err != nil {
 		return nil, Metadata{}, err
 	}
 	docs := make([]document, 0, len(hymns))
@@ -164,7 +179,7 @@ func prepare(ctx context.Context, hymns []state.ActiveHymn) ([]document, Metadat
 		if err := ctx.Err(); err != nil {
 			return nil, Metadata{}, err
 		}
-		doc, err := prepareDocument(h, meta.SourceOrigin)
+		doc, err := prepareDocument(h, origins[h.SourceID])
 		if err != nil {
 			return nil, Metadata{}, fmt.Errorf("index: hymn %d: %w", h.ID, err)
 		}
@@ -179,26 +194,27 @@ func prepare(ctx context.Context, hymns []state.ActiveHymn) ([]document, Metadat
 }
 
 func prepareDocument(h state.ActiveHymn, origin string) (document, error) {
-	if h.ID < 1 || h.URLID < 1 || h.SourceID != config.SyntheticSourceID || h.Origin != origin ||
+	if h.ID < 1 || h.URLID < 1 || h.Origin != origin || !config.ValidSourceOrigin(h.SourceID, origin) ||
 		strings.ContainsRune(h.URL, '#') || !snapshot.SameOriginLink(h.URL, origin) {
-		return document{}, errors.New("invalid synthetic hymn provenance")
+		return document{}, errors.New("invalid hymn provenance")
 	}
-	// Build from an independent allowlist: only synthetic mode can contribute
-	// these fields. Don't trust state to have scrubbed them before this call.
+	if !config.AllowsMode(h.SourceID, h.LyricMode) {
+		return document{}, errors.New("invalid stored source lyric mode")
+	}
+	// Build from an independent allowlist: only synthetic and text modes can
+	// contribute these fields. Don't trust state to have scrubbed them.
 	var opening, lyrics string
 	assets := []state.Asset{}
 	switch h.LyricMode {
-	case config.LyricModeSynthetic:
+	case config.LyricModeSynthetic, config.LyricModeText:
 		opening, lyrics = h.OpeningLine, h.Lyrics
 		for _, asset := range h.Assets {
 			if !snapshot.SameOriginLink(asset.URL, origin) {
-				return document{}, errors.New("invalid synthetic asset URL")
+				return document{}, errors.New("invalid asset URL")
 			}
 		}
 		assets = append(assets, h.Assets...)
 	case config.LyricModeMetadataOnly:
-	default:
-		return document{}, errors.New("invalid stored source lyric mode")
 	}
 	categories, err := json.Marshal(append([]string{}, h.Categories...))
 	if err != nil {
