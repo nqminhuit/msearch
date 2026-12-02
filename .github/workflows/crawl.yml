@@ -35,6 +35,9 @@ jobs:
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
+      # Scheduled runs have no inputs, so the dispatch defaults are repeated here.
+      MAX_DURATION: ${{ inputs.max_duration || '330m' }}
+      CHAIN: ${{ inputs.chain || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,9 +50,6 @@ jobs:
       - name: Set state directory
         run: echo "STATE_DIR=$RUNNER_TEMP/msearch-state" >>"$GITHUB_ENV"
       - name: Validate inputs
-        env:
-          MAX_DURATION: ${{ inputs.max_duration || '330m' }}
-          CHAIN: ${{ inputs.chain || '0' }}
         run: |
           if ! [[ "$MAX_DURATION" =~ ^[1-9][0-9]*m$ ]] || (( ${MAX_DURATION%m} > 330 )); then
             echo "::error::max_duration must be Nm with N between 1 and 330, got '$MAX_DURATION'"
@@ -80,8 +80,6 @@ jobs:
         id: crawl
         timeout-minutes: 340
         env:
-          MAX_DURATION: ${{ inputs.max_duration || '330m' }}
-          CHAIN: ${{ inputs.chain || '0' }}
           MAX_CHAIN: '8'
         run: .github/scripts/crawl-step.sh
       - name: Save crawl state
@@ -96,8 +94,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          CHAIN: ${{ inputs.chain || '0' }}
-          MAX_DURATION: ${{ inputs.max_duration || '330m' }}
         run: |
           gh workflow run crawl.yml --ref master \
             -f chain="$((CHAIN + 1))" -f max_duration="$MAX_DURATION" -f allow_empty_state=false
