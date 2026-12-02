@@ -38,6 +38,7 @@ The project owner selected Trường Ca (`https://truongca.com/`) and approved t
 | B8a Offline diagnostic runner | done | B8a-guard (retired) | `internal/crawl/diagnostic*.go` | User-approved B6b runbook | `a626175`; synthetic and pinned TLS loopback checks passed for scope, attempt accounting, policy, pacing, privacy, cleanup, and stop behavior. No outbound requests. |
 | B8b One diagnostic trial | done | conductor (operator) | `docs/handoff/msearch.md` (sanitized results only) | B8a accepted and exact scope reviewed | One GET to `robots.txt`: HTTP 200, 187 ms total. Stopped at `policy-freshness`; zero hymn-page requests, no redirects or retries, no retained bodies or extracted metadata. |
 | B8c Separately approved retry | done | conductor (operator) | `docs/handoff/msearch.md` (sanitized results only) | New user approval, unchanged runbook and exact scope | One GET to `robots.txt`: HTTP 200, 256 ms total. Stopped at `policy-freshness`; zero hymn-page requests, no redirects or resends, no retained bodies or extracted metadata. |
+| B8d Offline freshness diagnostics | done | B8d-freshness (retired) | `internal/crawl/diagnostic*.go` | B8c and user approval for the offline follow-up | `02c8074`; fixed reason codes verified offline, no acceptance changes and no outbound requests. |
 
 ### B6b candidate hymn URLs (supplied by the user; not fetched)
 
@@ -62,7 +63,11 @@ The approved offline part of Milestone B is also complete. All tasks are committ
 
 Real-source Phase 0 clearance, the source-specific part of Milestone A, and live hymn-page validation remain unmet. Neither candidate was contacted during B1–B5. No real adapter, live CLI wiring, discovery, scheduling, automation, or deployment. The earlier Trường Ca robots GET and the later user-supplied copy are documented separately in `docs/sources.md` (`2c02269`, `d3723ba`).
 
-B8b made one robots attempt and returned `decision=policy-freshness attempts=1 statuses=[200] elapsed=187ms`. The separately approved B8c retry under the unchanged guard returned the same decision and status on its sole robots attempt (`elapsed=256ms`). Neither run reached hymn pages or wrote bodies, metadata, state, or index. Scratch directories were removed; full offline checks passed after both runs. No GitHub use. The specific freshness rejection was not recorded. Before proposing another live check, consider adding an offline-tested, sanitized rejection reason without weakening the gate or logging raw headers. No further requests without new approval. B7 still needs fixture and metadata-use clearance.
+B8b made one robots attempt and returned `decision=policy-freshness attempts=1 statuses=[200] elapsed=187ms`. The separately approved B8c retry under the unchanged guard returned the same decision and status on its sole robots attempt (`elapsed=256ms`). Neither run reached hymn pages or wrote bodies, metadata, state, or index. Scratch directories were removed; full offline checks passed after both runs. No GitHub use. The specific freshness rejection was not recorded and cannot be inferred from either summary. B8d adds a sanitized code for future diagnostics; it does not authorize another request. B7 still needs fixture and metadata-use clearance.
+
+### B8d handoff — offline diagnostics complete
+
+Commit `02c8074` adds a fixed `freshness=` code for the first rejecting check, preserving acceptance, expiry, scope, pacing, caps, and stop rules. Example from a synthetic test: `freshness=date-invalid`. No raw headers, bodies, contact, or parse errors are emitted. Tests cover each code, output sanitization, and unchanged acceptance. Full offline checks and the tagged compile/vet passed; the live entry was not invoked. A robots-only diagnostic is a possible next request if separately approved; do not send hymn requests as part of that check.
 
 ### B8a runner handoff (offline or separately approved use only)
 
