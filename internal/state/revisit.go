@@ -70,6 +70,27 @@ func (s *Store) QueueURL(ctx context.Context, seed URLSeed) (int64, error) {
 	return id, nil
 }
 
+// AdvanceOutdatedHymns makes due now the successfully fetched hymns of a source
+// whose stored extraction used another parser version; it returns how many moved.
+func (s *Store) AdvanceOutdatedHymns(ctx context.Context, sourceID, parserVersion string, now time.Time) (int64, error) {
+	if !nonblankText(sourceID) || !nonblankText(parserVersion) || !validTime(now) {
+		return 0, errors.New("state: invalid outdated hymn query")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE urls SET next_fetch_at = ?
+		WHERE source_id = ? AND kind = ? AND status IN ('pending', 'active') AND next_fetch_at > ?
+		AND last_fetch_kind IN (?, ?)
+		AND EXISTS (SELECT 1 FROM hymns AS h WHERE h.url_id = urls.id AND h.parser_version <> ?)`,
+		now.Unix(), sourceID, URLKindHymn, now.Unix(), FetchSuccess, FetchNotModified, parserVersion)
+	if err != nil {
+		return 0, fmt.Errorf("state: advance outdated hymns: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, fmt.Errorf("state: advance outdated hymns: %w", err)
+	}
+	return n, nil
+}
+
 // URLState holds the latest fetch history, the last usable validators, and any
 // extracted content's hash and hymn parser version. Times have second
 // precision in UTC; missing fetch timestamps are zero time. A missing HTTP

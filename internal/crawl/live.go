@@ -84,6 +84,7 @@ type LiveSummary struct {
 	NotModified    int64 // 304 responses for hymns
 	Unchanged      int64 // hymns not fetched: feed/sitemap time not newer than the last fetch
 	Advanced       int64 // hymns made due early by a newer feed/sitemap hint
+	Outdated       int64 // stored hymns made due at run start because their source's selectors changed
 }
 
 // RunLive crawls the configured sources until nothing is due or a cap or
@@ -164,7 +165,7 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 	}
 	logger.Info(msg, "run", runID, "outcome", outcome, "fetched", r.sum.Fetched, "saved", r.sum.Saved,
 		"parser_failures", r.sum.ParserFailures, "fallbacks", r.sum.Fallbacks, "queued", r.sum.Queued, "skipped", r.sum.Skipped,
-		"not_modified", r.sum.NotModified, "unchanged", r.sum.Unchanged, "advanced", r.sum.Advanced)
+		"not_modified", r.sum.NotModified, "unchanged", r.sum.Unchanged, "advanced", r.sum.Advanced, "outdated", r.sum.Outdated)
 	return r.sum, errors.Join(runErr, finishErr)
 }
 
@@ -221,6 +222,16 @@ func (r *liveRun) run(ctx context.Context, runID string, cfg LiveConfig, opt fet
 	for _, src := range cfg.Sources {
 		fcfg.Origins = append(fcfg.Origins, Origin{URL: src.Origin, Paths: []string{"/"}})
 		r.sources = append(r.sources, &liveSource{LiveSource: src, parserVersion: extractionVersion(src.Content, src.Exclude, src.Title)})
+	}
+	for _, s := range r.sources {
+		n, err := r.store.AdvanceOutdatedHymns(ctx, s.ID, s.parserVersion, r.now())
+		if err != nil {
+			return r.endOf(ctx, "", err)
+		}
+		r.sum.Outdated += n
+		if n > 0 {
+			r.logger.Info("selectors changed; stored hymns due now", "source", s.ID, "hymns", n)
+		}
 	}
 	f, err := newFetcherWithOptions(ctx, r.store, runID, fcfg, opt)
 	if err != nil {
