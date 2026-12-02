@@ -21,7 +21,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T12 | Per-source title selector or strip rule (truongca h1 is "Sheet X PDF (composer), hợp âm") | merged (5a1afc3); truongca has `"title": ["h1 strong"]` | [#13](https://github.com/nqminhuit/msearch/pull/13) | – | done |
 | T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | merged (dd625e1) | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | done |
 | T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | merged (de5306f) | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | done; check `outdated` in the next full crawl |
-| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, daily refresh | merged (0375bdd); schedule gated on repo variable `CRAWL_SCHEDULE=on`; cron every 6 h; state in Actions cache only | [#16](https://github.com/nqminhuit/msearch/pull/16) | – | T15 supervising: 10 min test passed (cache save/restore, re-dispatch); full chain started 10:44 UTC, run 46864280276, ~3 links of 330 min | verify index-latest download + sha256, then `CRAWL_SCHEDULE=on` |
+| T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, daily refresh | merged (0375bdd); schedule gated on repo variable `CRAWL_SCHEDULE=on`; cron every 6 h; state in Actions cache only | [#16](https://github.com/nqminhuit/msearch/pull/16) | – | merged (0375bdd); 10 min test passed (cache save/restore, re-dispatch); full chain started 10:44 UTC, run 46864280276, ~3 links of 330 min | minh: after index-latest is published, verify download + sha256 per README, then `CRAWL_SCHEDULE=on` |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -52,7 +52,7 @@ Overlaps (soft):
 ## Conductor handoff
 
 - State: every planned ticket (T1–T12) is merged into `master`; last merge `5a1afc3` (T12). All worker branches and worktrees are cleaned up.
-- Pending: first full Actions crawl running (run 46864280276, from 10:44 UTC, ~3 links of 330 min); T15 supervises.
+- Pending: first full Actions crawl running (run 46864280276, from 10:44 UTC, ~3 links of 330 min); unsupervised, minh reports issues. No workers in the set.
 - Next for minh: start the Actions crawl: `GH_CONFIG_DIR=~/.config/gh-personal gh workflow run crawl.yml -f allow_empty_state=true -f max_duration=10m` as a test (check cache save/restore), then the full chain, then `gh variable set CRAWL_SCHEDULE --body on` after the first index publish; download `index-latest` and serve. Afterwards check truongca's page count, `outdated`, and re-time a common-word search.
 - Possible follow-ups (not planned): IPv4-only bind for `0.0.0.0` (T9 note). (Parser-version refetch is now T14.)
 - Rules: `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; workers merge only on minh's in-pane OK; worker handoffs are committed by the conductor with the board.
