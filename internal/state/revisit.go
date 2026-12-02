@@ -28,21 +28,39 @@ type URLSeed struct {
 	Kind         string
 	DiscoveredAt time.Time
 	NextFetchAt  time.Time
+	// ListedUpdatedAt and ListedSeenAt are an optional feed/sitemap hint (zero =
+	// none); both must be set together.
+	ListedUpdatedAt, ListedSeenAt time.Time
 }
 
 // QueueURL inserts a pending URL. Rediscovery returns the existing ID without
-// changing its schedule or history. A URL cannot change its source or kind.
+// changing its schedule or history, but keeps the newest listed hint times.
+// A URL cannot change its source or kind.
 func (s *Store) QueueURL(ctx context.Context, seed URLSeed) (int64, error) {
 	if _, err := webURL(seed.URL); err != nil || strings.ContainsRune(seed.URL, '#') ||
 		!nonblankText(seed.SourceID) || !validURLKind(seed.Kind) || !validTime(seed.DiscoveredAt) || !validTime(seed.NextFetchAt) {
 		return 0, errors.New("state: invalid URL seed")
 	}
+	var listedUpdated, listedSeen sql.NullInt64
+	if hinted := !seed.ListedUpdatedAt.IsZero(); hinted != !seed.ListedSeenAt.IsZero() ||
+		hinted && (!validTime(seed.ListedUpdatedAt) || !validTime(seed.ListedSeenAt)) {
+		return 0, errors.New("state: invalid URL seed listed hint")
+	} else if hinted {
+		listedUpdated = sql.NullInt64{Int64: seed.ListedUpdatedAt.Unix(), Valid: true}
+		listedSeen = sql.NullInt64{Int64: seed.ListedSeenAt.Unix(), Valid: true}
+	}
 	var id int64
-	err := s.db.QueryRowContext(ctx, `INSERT INTO urls (source_id, url, kind, discovered_at, next_fetch_at, status)
-		VALUES (?, ?, ?, ?, ?, 'pending')
-		ON CONFLICT(url) DO UPDATE SET url = excluded.url
+	err := s.db.QueryRowContext(ctx, `INSERT INTO urls (source_id, url, kind, discovered_at, next_fetch_at, status,
+		listed_updated_at, listed_seen_at)
+		VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
+		ON CONFLICT(url) DO UPDATE SET url = excluded.url,
+			listed_updated_at = CASE WHEN excluded.listed_updated_at IS NULL THEN urls.listed_updated_at
+				ELSE MAX(COALESCE(urls.listed_updated_at, 0), excluded.listed_updated_at) END,
+			listed_seen_at = CASE WHEN excluded.listed_seen_at IS NULL THEN urls.listed_seen_at
+				ELSE MAX(COALESCE(urls.listed_seen_at, 0), excluded.listed_seen_at) END
 		WHERE urls.source_id = excluded.source_id AND urls.kind = excluded.kind
-		RETURNING id`, seed.SourceID, seed.URL, seed.Kind, seed.DiscoveredAt.Unix(), seed.NextFetchAt.Unix()).Scan(&id)
+		RETURNING id`, seed.SourceID, seed.URL, seed.Kind, seed.DiscoveredAt.Unix(), seed.NextFetchAt.Unix(),
+		listedUpdated, listedSeen).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrURLConflict
 	}
@@ -74,18 +92,37 @@ type URLState struct {
 	HTTPStatus    int
 	FailureCount  int64
 	MissingCount  int64
+	// Newest feed/sitemap hint and when it was last reported; zero when none.
+	ListedUpdatedAt time.Time
+	ListedSeenAt    time.Time
 }
 
 const selectURL = `SELECT u.id, u.source_id, u.url, u.kind, u.status, u.discovered_at,
 	u.last_fetch_at, u.last_success_at, u.next_fetch_at, COALESCE(u.last_fetch_kind, ''),
 	COALESCE(u.etag, ''), COALESCE(u.last_modified, ''), COALESCE(u.content_hash, ''),
-	COALESCE(h.parser_version, ''), COALESCE(u.http_status, 0), u.failure_count, u.missing_count
+	COALESCE(h.parser_version, ''), COALESCE(u.http_status, 0), u.failure_count, u.missing_count,
+	u.listed_updated_at, u.listed_seen_at
 	FROM urls AS u LEFT JOIN hymns AS h ON h.url_id = u.id`
 
 // ReadURL returns metadata by exact URL, even for disabled sources or blocked
 // URLs. An unqueued URL returns sql.ErrNoRows.
 func (s *Store) ReadURL(ctx context.Context, url string) (URLState, error) {
 	return scanURL(s.db.QueryRowContext(ctx, selectURL+` WHERE u.url = ?`, url))
+}
+
+// DeferURL reschedules a URL that was not fetched; it records no fetch.
+func (s *Store) DeferURL(ctx context.Context, urlID int64, next time.Time) error {
+	if !validTime(next) {
+		return errors.New("state: invalid deferred time")
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE urls SET next_fetch_at = ? WHERE id = ?`, next.Unix(), urlID)
+	if err != nil {
+		return fmt.Errorf("state: defer URL: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return fmt.Errorf("state: defer URL %d: no such URL", urlID)
+	}
+	return nil
 }
 
 // DueQuery selects up to Limit URLs. SourceID and Kind are optional filters
@@ -134,14 +171,16 @@ func (s *Store) DueURLs(ctx context.Context, q DueQuery) ([]URLState, error) {
 func scanURL(row interface{ Scan(...any) error }) (URLState, error) {
 	var u URLState
 	var discovered, next int64
-	var fetched, succeeded sql.NullInt64
+	var fetched, succeeded, listedUpdated, listedSeen sql.NullInt64
 	err := row.Scan(&u.ID, &u.SourceID, &u.URL, &u.Kind, &u.Status, &discovered, &fetched, &succeeded, &next,
-		&u.LastFetchKind, &u.ETag, &u.LastModified, &u.ContentHash, &u.ParserVersion, &u.HTTPStatus, &u.FailureCount, &u.MissingCount)
+		&u.LastFetchKind, &u.ETag, &u.LastModified, &u.ContentHash, &u.ParserVersion, &u.HTTPStatus, &u.FailureCount, &u.MissingCount,
+		&listedUpdated, &listedSeen)
 	if err != nil {
 		return URLState{}, err
 	}
 	u.DiscoveredAt, u.NextFetchAt = unixTime(discovered), unixTime(next)
 	u.LastFetchAt, u.LastSuccessAt = optionalTime(fetched), optionalTime(succeeded)
+	u.ListedUpdatedAt, u.ListedSeenAt = optionalTime(listedUpdated), optionalTime(listedSeen)
 	return u, nil
 }
 
