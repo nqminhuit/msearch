@@ -34,6 +34,10 @@ const (
 type Config struct {
 	UserAgent string
 	Origins   []Origin
+	// Zero keeps the defaults (60 requests, 15 minutes). MaxRequests sets the
+	// run and per-host caps; MaxDuration replaces the run timeout. Negative is invalid.
+	MaxRequests int64
+	MaxDuration time.Duration
 }
 
 type Kind uint8
@@ -61,11 +65,12 @@ type Request struct {
 // Body is present only on a successful 200; discard it if Fetch returns an
 // error. PauseUntil is nonzero on a successfully persisted host pause.
 type Result struct {
-	URL        string
-	Status     int
-	Validators Validators
-	Body       []byte
-	PauseUntil time.Time
+	URL         string
+	Status      int
+	ContentType string // the single Content-Type header of a 200 response
+	Validators  Validators
+	Body        []byte
+	PauseUntil  time.Time
 }
 
 var (
@@ -126,9 +131,11 @@ type Fetcher struct {
 	gate      chan struct{}
 	opt       fetchOptions
 	attempted map[string]bool
-	stopped   map[string]bool
-	delays    map[string]time.Duration
-	fatal     error
+	// Short-lived robots policies kept for this run only; never persisted.
+	runPolicies map[string]runPolicy
+	stopped     map[string]bool
+	delays      map[string]time.Duration
+	fatal       error
 }
 
 type fetchOptions struct {
@@ -150,6 +157,9 @@ func NewFetcher(ctx context.Context, store *state.Store, runID string, cfg Confi
 func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string, cfg Config, opt fetchOptions) (*Fetcher, error) {
 	product := strings.SplitN(cfg.UserAgent, " ", 2)[0]
 	product, _, _ = strings.Cut(product, "/")
+	if cfg.MaxRequests < 0 || cfg.MaxDuration < 0 {
+		return nil, errors.New("crawl: negative request or duration cap")
+	}
 	if _, err := robots.Parse(nil, product); err != nil || store == nil || strings.TrimSpace(runID) == "" ||
 		len(cfg.UserAgent) > 512 || len(cfg.Origins) == 0 || strings.TrimSpace(cfg.UserAgent) != cfg.UserAgent {
 		return nil, errors.New("crawl: invalid run, user agent, or empty scope")
@@ -172,6 +182,13 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 		opt.jitter = func() time.Duration { return time.Duration(rand.Int64N(int64(maxJitter) + 1)) }
 	}
 	limits := state.RequestLimits{PerRun: 60, PerHostPerRun: 20, PerHostPerDay: 100}
+	if n := cfg.MaxRequests; n > 0 {
+		limits = state.RequestLimits{PerRun: n, PerHostPerRun: n, PerHostPerDay: max(100, n)}
+	}
+	runLimit := runTimeout
+	if cfg.MaxDuration > 0 {
+		runLimit = cfg.MaxDuration
+	}
 	if v := opt.limits; v != nil {
 		limits.PerRun = min(limits.PerRun, v.PerRun)
 		limits.PerHostPerRun = min(limits.PerHostPerRun, v.PerHostPerRun)
@@ -184,8 +201,8 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 	if opt.request <= 0 || opt.request > requestTimeout {
 		opt.request = requestTimeout
 	}
-	if opt.run <= 0 || opt.run > runTimeout {
-		opt.run = runTimeout
+	if opt.run <= 0 || opt.run > runLimit {
+		opt.run = runLimit
 	}
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
 	dial := &net.Dialer{FallbackDelay: -1}
@@ -193,7 +210,7 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 		store: store, runID: runID, opt: opt, ua: cfg.UserAgent, product: product,
 		origins: make(map[string][]string), gate: make(chan struct{}, 1),
 		dial:      safeDial{lookup: resolver.LookupNetIP, dial: dial.DialContext, loopback: opt.loopback, hosts: make(map[string]bool)},
-		attempted: make(map[string]bool), stopped: make(map[string]bool), delays: make(map[string]time.Duration),
+		attempted: make(map[string]bool), runPolicies: make(map[string]runPolicy), stopped: make(map[string]bool), delays: make(map[string]time.Duration),
 	}
 	for _, origin := range cfg.Origins {
 		dst, err := parseTarget(origin.URL, nil)
@@ -239,25 +256,11 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 	default:
 		return Result{}, errors.New("crawl: unknown content kind")
 	}
-	deadline, _ := f.runCtx.Deadline()
-	ctx, cancel := context.WithDeadline(ctx, deadline)
-	defer cancel()
-	stop := context.AfterFunc(f.runCtx, func() {
-		// The shared deadline was already applied above. Only propagate
-		// explicit cancellation here so a race cannot change its error.
-		if f.runCtx.Err() != context.DeadlineExceeded {
-			cancel()
-		}
-	})
-	defer stop()
-	select {
-	case <-ctx.Done():
-		return Result{}, ctx.Err()
-	case <-f.runCtx.Done():
-		return Result{}, f.runCtx.Err()
-	case f.gate <- struct{}{}:
-		defer func() { <-f.gate }()
+	ctx, release, err := f.acquire(ctx)
+	if err != nil {
+		return Result{}, err
 	}
+	defer release()
 	dst, err := f.contentTarget(req.URL, nil)
 	if err != nil {
 		return Result{}, err
@@ -312,6 +315,63 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 		}
 		dst = next
 	}
+}
+
+// acquire applies the run deadline and takes the serialization gate. Call the
+// returned func to release both.
+func (f *Fetcher) acquire(ctx context.Context) (context.Context, func(), error) {
+	deadline, _ := f.runCtx.Deadline()
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	stop := context.AfterFunc(f.runCtx, func() {
+		// The shared deadline was already applied above. Only propagate
+		// explicit cancellation here so a race cannot change its error.
+		if f.runCtx.Err() != context.DeadlineExceeded {
+			cancel()
+		}
+	})
+	select {
+	case <-ctx.Done():
+		stop()
+		cancel()
+		return nil, nil, ctx.Err()
+	case <-f.runCtx.Done():
+		stop()
+		cancel()
+		return nil, nil, f.runCtx.Err()
+	case f.gate <- struct{}{}:
+	}
+	return ctx, func() { <-f.gate; stop(); cancel() }, nil
+}
+
+// Deadline is when the run's work deadline expires.
+func (f *Fetcher) Deadline() time.Time {
+	deadline, _ := f.runCtx.Deadline()
+	return deadline
+}
+
+// InScope reports whether raw is already a canonical, fetchable content URL.
+func (f *Fetcher) InScope(raw string) bool {
+	dst, err := f.contentTarget(raw, nil)
+	return err == nil && dst.url.String() == raw
+}
+
+// Sitemaps returns the Sitemap hints of origin's robots policy (nil when robots
+// is missing). The hints are unvalidated; check each with InScope.
+func (f *Fetcher) Sitemaps(ctx context.Context, origin string) ([]string, error) {
+	ctx, release, err := f.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	dst, err := f.contentTarget(origin+"/", nil)
+	if err != nil {
+		return nil, err
+	}
+	p, err := f.policy(ctx, dst)
+	if err != nil {
+		return nil, err
+	}
+	return p.rules.Sitemaps(), nil
 }
 
 func redirectStatus(n int) bool {

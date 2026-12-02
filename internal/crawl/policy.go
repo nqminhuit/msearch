@@ -15,7 +15,17 @@ import (
 	"msearch/internal/state"
 )
 
-const maxRobotsAge = 24 * time.Hour
+const (
+	maxRobotsAge = 24 * time.Hour
+	// RFC 9309 allows caching up to 24 h. Without this floor a zero-lifetime
+	// policy authorizes one page per run and any expiry stops the host.
+	minRunRobotsAge = time.Hour
+)
+
+type runPolicy struct {
+	policy     robotsPolicy
+	receivedAt time.Time
+}
 
 type robotsPolicy struct {
 	rules   *robots.Policy
@@ -44,6 +54,11 @@ func (f *Fetcher) cachedPolicy(entry state.RobotsCache) robotsPolicy {
 }
 
 func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy, error) {
+	if rp, ok := f.runPolicies[target.origin]; ok && f.opt.now().Before(rp.receivedAt.Add(minRunRobotsAge)) {
+		p := rp.policy
+		p.expires = rp.receivedAt.Add(minRunRobotsAge)
+		return p, nil
+	}
 	entry, err := f.store.ReadRobots(ctx, target.origin, f.ua)
 	if errors.Is(err, sql.ErrNoRows) {
 		entry = state.RobotsCache{Origin: target.origin, UserAgent: f.ua}
@@ -68,6 +83,8 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 	if old.rules != nil && !entry.FetchedAt.After(now) && validETag(entry.ETag) && validLastModified(entry.LastModified) {
 		v.ETag, v.LastModified = entry.ETag, entry.LastModified
 	}
+	// The previous robots fetch of this run is expired; a refetch must be allowed.
+	delete(f.attempted, robotsURL.String())
 	r, fetchErr := f.attempt(ctx, dst, v, robots.MaxBodyBytes, []string{"text/plain"}, time.Time{})
 	if r.finished.IsZero() || f.fatal != nil {
 		// No I/O attempted (budget, spacing, same-run stop, etc.), or a
@@ -130,10 +147,12 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 	if err := f.saveRobots(entry); err != nil {
 		return robotsPolicy{}, err
 	}
-	// A response with zero freshness or no-store answers only this pending
-	// authorization decision. Never reuse it for another hop or Fetch.
-	// With a positive advertised lifetime, don't pace past its expiry.
-	if ttl > 0 {
+	// A short-lived or no-store policy is reused in memory for minRunRobotsAge
+	// but never persisted. Otherwise don't pace past the advertised expiry.
+	if ttl < minRunRobotsAge {
+		f.runPolicies[target.origin] = runPolicy{policy: p, receivedAt: now}
+		p.expires = now.Add(minRunRobotsAge)
+	} else {
 		p.expires = now.Add(ttl)
 	}
 	return p, nil

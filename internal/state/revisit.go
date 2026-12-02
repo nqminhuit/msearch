@@ -19,6 +19,9 @@ const (
 	URLKindHymn    = "hymn"
 )
 
+// ErrURLConflict means a URL is already queued under another source or kind.
+var ErrURLConflict = errors.New("state: URL already belongs to another source or kind")
+
 type URLSeed struct {
 	SourceID     string
 	URL          string
@@ -41,7 +44,7 @@ func (s *Store) QueueURL(ctx context.Context, seed URLSeed) (int64, error) {
 		WHERE urls.source_id = excluded.source_id AND urls.kind = excluded.kind
 		RETURNING id`, seed.SourceID, seed.URL, seed.Kind, seed.DiscoveredAt.Unix(), seed.NextFetchAt.Unix()).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, errors.New("state: URL already belongs to another source or kind")
+		return 0, ErrURLConflict
 	}
 	if err != nil {
 		return 0, fmt.Errorf("state: queue URL: %w", err)
