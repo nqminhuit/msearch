@@ -157,7 +157,7 @@ Start with `gh workflow run crawl.yml -f allow_empty_state=true` for the first c
 Caveats:
 
 - A run fails rather than recrawl from scratch when the state cache is missing (caches unused for 7 days are evicted). Rerun with `allow_empty_state=true` to start over; a full crawl takes most of a day.
-- GitHub disables schedules in public repositories after 60 days without repository activity.
+- GitHub disables schedules in public repositories after 60 days without repository activity. Re-enable it with `gh workflow enable crawl.yml` within 7 days, before the state cache is evicted.
 - A chain stops after 8 links or after a run with no progress. `sources-stopped` and errors fail the run, and the next scheduled run retries.
 - Workflows in pull requests can read this public repository's caches, so treat the crawl state as public too.
 
