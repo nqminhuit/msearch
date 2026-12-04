@@ -22,7 +22,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | merged (dd625e1) | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | done |
 | T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | merged (de5306f) | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | done; check `outdated` in the next full crawl |
 | T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, refresh every 6 h | merged (0375bdd); schedule gated on repo variable `CRAWL_SCHEDULE` (not yet on); state in Actions cache only; 10 min test passed; first full chain running (run 46864280276, from 10:44 UTC) | [#16](https://github.com/nqminhuit/msearch/pull/16) | – | minh: when `index-latest` is published, verify download + sha256 per README, then `CRAWL_SCHEDULE=on` |
-| T16 | Actions: chain-limit stop ends green with a notice; each link publishes a partial index to `index-latest`; job-level concurrency so skipped cron runs never replace a queued link | implementing on `t16-partial-index` | – | – | stacea, review, PR |
+| T16 | Actions: chain-limit stop ends green with a notice; each link publishes a partial index to `index-latest`; job-level concurrency so skipped cron runs never replace a queued link | ready, 2 review rounds done, CI green; live path untested until the next chain | [#17](https://github.com/nqminhuit/msearch/pull/17) | – | minh confirms merge in T16 pane, then a 10 min run publishes the first partial index |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
