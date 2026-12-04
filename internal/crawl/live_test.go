@@ -462,6 +462,31 @@ func TestLiveSpacingDenialHitsRunDeadline(t *testing.T) {
 	wantOutcome(t, path, OutcomeMaxDuration)
 }
 
+func TestLiveMinSpacingFromConfigPacesHymns(t *testing.T) {
+	w := &wire{}
+	base, clock, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, textHTML, hymnHTML("Một", "Lời một")),
+			hymnPrefix + "2": respond(200, textHTML, hymnHTML("Hai", "Lời hai")),
+		})
+	})
+	opt.jitter = func() time.Duration { return 0 }
+	cfg := liveConfig(fixtureSource(base, hymnPrefix+"1", hymnPrefix+"2"))
+	cfg.MinSpacing = time.Second
+	mustRun(t, testStore(t, filepath.Join(t.TempDir(), stateFile)), cfg, opt)
+	if w.count(hymnPrefix+"1") != 1 || w.count(hymnPrefix+"2") != 1 {
+		t.Fatalf("wire: %+v", w.uris)
+	}
+	if len(clock.waits) == 0 {
+		t.Fatal("no pacing waits recorded")
+	}
+	for _, d := range clock.waits {
+		if d != time.Second {
+			t.Fatalf("waits = %v, want every wait 1s", clock.waits)
+		}
+	}
+}
+
 func TestLiveOversizedFeedIsAccepted(t *testing.T) {
 	w := &wire{}
 	const pad = 3 << 20
