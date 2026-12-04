@@ -71,7 +71,8 @@ type LiveConfig struct {
 	UserAgent   string
 	MaxRequests int64
 	MaxDuration time.Duration
-	ConfigHash  string // whole-config fingerprint for crawl_runs
+	MinSpacing  time.Duration // zero means DefaultMinSpacing
+	ConfigHash  string        // whole-config fingerprint for crawl_runs
 	Sources     []LiveSource
 }
 
@@ -245,7 +246,7 @@ func checkLiveProvenance(ctx context.Context, store *state.Store, srcs []LiveSou
 }
 
 func (r *liveRun) run(ctx context.Context, runID string, cfg LiveConfig, opt fetchOptions) (string, error) {
-	fcfg := Config{UserAgent: cfg.UserAgent, MaxRequests: cfg.MaxRequests, MaxDuration: cfg.MaxDuration}
+	fcfg := Config{UserAgent: cfg.UserAgent, MaxRequests: cfg.MaxRequests, MaxDuration: cfg.MaxDuration, MinSpacing: cfg.MinSpacing}
 	for _, src := range cfg.Sources {
 		fcfg.Origins = append(fcfg.Origins, Origin{URL: src.Origin, Paths: []string{"/"}})
 		r.sources = append(r.sources, &liveSource{LiveSource: src, parserVersion: sourceVersion(src)})

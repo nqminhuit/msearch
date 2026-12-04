@@ -19,13 +19,15 @@ import (
 )
 
 const (
-	runTimeout     = 15 * time.Minute
-	requestTimeout = 20 * time.Second
-	minSpacing     = 5 * time.Second
-	maxJitter      = 3 * time.Second
-	pauseFallback  = 24 * time.Hour
-	writeTimeout   = 2 * time.Second
-	maxRedirects   = 3
+	// DefaultMinSpacing is the gap between requests to one host unless configured.
+	DefaultMinSpacing = 5 * time.Second
+	// MinSpacingFloor is the lowest accepted MinSpacing.
+	MinSpacingFloor = 1 * time.Second
+	runTimeout      = 15 * time.Minute
+	requestTimeout  = 20 * time.Second
+	pauseFallback   = 24 * time.Hour
+	writeTimeout    = 2 * time.Second
+	maxRedirects    = 3
 )
 
 // Config is a caller-supplied, reviewed scope; it is not live CLI configuration.
@@ -38,6 +40,9 @@ type Config struct {
 	// run and per-host caps; MaxDuration replaces the run timeout. Negative is invalid.
 	MaxRequests int64
 	MaxDuration time.Duration
+	// Zero means DefaultMinSpacing; nonzero values below MinSpacingFloor are invalid.
+	// Jitter adds up to 60% of it per request.
+	MinSpacing time.Duration
 }
 
 type Kind uint8
@@ -119,18 +124,19 @@ func (e *RobotsError) Unwrap() []error {
 // Fetcher is shared by all adapters in one registered run. Fetch calls are
 // serialized. Use a single Fetcher for that run; Close cancels pending work.
 type Fetcher struct {
-	store     *state.Store
-	runID     string
-	ua        string
-	product   string
-	origins   map[string][]string
-	dial      safeDial
-	transport *http.Transport
-	runCtx    context.Context
-	cancel    context.CancelFunc
-	gate      chan struct{}
-	opt       fetchOptions
-	attempted map[string]bool
+	store                 *state.Store
+	runID                 string
+	ua                    string
+	product               string
+	origins               map[string][]string
+	dial                  safeDial
+	transport             *http.Transport
+	runCtx                context.Context
+	cancel                context.CancelFunc
+	gate                  chan struct{}
+	opt                   fetchOptions
+	minSpacing, maxJitter time.Duration
+	attempted             map[string]bool
 	// Short-lived robots policies kept for this run only; never persisted.
 	runPolicies map[string]runPolicy
 	stopped     map[string]bool
@@ -160,6 +166,14 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 	if cfg.MaxRequests < 0 || cfg.MaxDuration < 0 {
 		return nil, errors.New("crawl: negative request or duration cap")
 	}
+	minSpacing := cfg.MinSpacing
+	if minSpacing == 0 {
+		minSpacing = DefaultMinSpacing
+	}
+	if minSpacing < MinSpacingFloor {
+		return nil, errors.New("crawl: min spacing below 1s")
+	}
+	maxJitter := minSpacing * 3 / 5
 	if _, err := robots.Parse(nil, product); err != nil || store == nil || strings.TrimSpace(runID) == "" ||
 		len(cfg.UserAgent) > 512 || len(cfg.Origins) == 0 || strings.TrimSpace(cfg.UserAgent) != cfg.UserAgent {
 		return nil, errors.New("crawl: invalid run, user agent, or empty scope")
@@ -207,7 +221,7 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 	resolver := &net.Resolver{PreferGo: true, StrictErrors: true}
 	dial := &net.Dialer{FallbackDelay: -1}
 	f := &Fetcher{
-		store: store, runID: runID, opt: opt, ua: cfg.UserAgent, product: product,
+		store: store, runID: runID, opt: opt, minSpacing: minSpacing, maxJitter: maxJitter, ua: cfg.UserAgent, product: product,
 		origins: make(map[string][]string), gate: make(chan struct{}, 1),
 		dial:      safeDial{lookup: resolver.LookupNetIP, dial: dial.DialContext, loopback: opt.loopback, hosts: make(map[string]bool)},
 		attempted: make(map[string]bool), runPolicies: make(map[string]runPolicy), stopped: make(map[string]bool), delays: make(map[string]time.Duration),
@@ -402,8 +416,8 @@ func (f *Fetcher) before(ctx context.Context, dst destination) error {
 	return nil
 }
 
-func spacing(delay, jitter time.Duration) time.Duration {
-	delay = max(delay, minSpacing)
+func spacing(delay, floor, jitter time.Duration) time.Duration {
+	delay = max(delay, floor)
 	if delay > math.MaxInt64-jitter {
 		return math.MaxInt64
 	}
@@ -412,7 +426,7 @@ func spacing(delay, jitter time.Duration) time.Duration {
 
 func (f *Fetcher) admit(ctx context.Context, dst destination, expires time.Time, jitter time.Duration) error {
 	limits := *f.opt.limits
-	limits.Spacing = spacing(f.delays[dst.url.Hostname()], jitter)
+	limits.Spacing = spacing(f.delays[dst.url.Hostname()], f.minSpacing, jitter)
 	for {
 		if err := f.before(ctx, dst); err != nil {
 			return err

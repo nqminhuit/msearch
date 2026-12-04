@@ -9,6 +9,10 @@ on:
         description: 'Crawl time limit as Nm, at most 330m'
         type: string
         default: 330m
+      min_spacing:
+        description: 'Minimum gap between requests to one host as Ns, 1 to 60 (jitter adds up to 60%)'
+        type: string
+        default: 5s
       chain:
         description: 'Link number in a chain of self-dispatched runs'
         type: number
@@ -37,6 +41,7 @@ jobs:
       GOFLAGS: -mod=readonly
       # Scheduled runs have no inputs, so the dispatch defaults are repeated here.
       MAX_DURATION: ${{ inputs.max_duration || '330m' }}
+      MIN_SPACING: ${{ inputs.min_spacing || '5s' }}
       CHAIN: ${{ inputs.chain || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,6 +58,10 @@ jobs:
         run: |
           if ! [[ "$MAX_DURATION" =~ ^[1-9][0-9]*m$ ]] || (( ${MAX_DURATION%m} > 330 )); then
             echo "::error::max_duration must be Nm with N between 1 and 330, got '$MAX_DURATION'"
+            exit 1
+          fi
+          if ! [[ "$MIN_SPACING" =~ ^[1-9][0-9]*s$ ]] || (( ${MIN_SPACING%s} > 60 )); then
+            echo "::error::min_spacing must be Ns with N between 1 and 60, got '$MIN_SPACING'"
             exit 1
           fi
           if ! [[ "$CHAIN" =~ ^[0-9]+$ ]]; then
@@ -96,7 +105,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           gh workflow run crawl.yml --ref master \
-            -f chain="$((CHAIN + 1))" -f max_duration="$MAX_DURATION" -f allow_empty_state=false
+            -f chain="$((CHAIN + 1))" -f max_duration="$MAX_DURATION" -f min_spacing="$MIN_SPACING" -f allow_empty_state=false
       - name: Publish index
         if: success() && steps.crawl.outputs.index != '' && steps.save.outcome == 'success'
         timeout-minutes: 15

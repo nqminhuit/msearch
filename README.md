@@ -1,6 +1,6 @@
 # msearch — personal Vietnamese hymn search
 
-msearch is a personal, local live search engine for Vietnamese hymns, built to replace SearXNG's upstream engines for hymn searches. `hymncrawl` crawls the configured web sources (`config/sources.json`: truongca.com hymn categories and www.dieuca.net) politely: robots.txt, at least 5 s plus up to 3 s jitter per request, resumable. `hymnindex` builds a read-only SQLite FTS5 search snapshot, and `hymnserve` serves a small local HTML interface plus a SearXNG-compatible JSON `/search` endpoint. Results show the title, a short highlighted lyric snippet and a link to the original page, never the full lyrics. JSON results with `categories` may link sheet files (PDF/image) directly. msearch stays personal, but a GitHub Actions workflow publishes the built index as a public release asset (see GitHub Actions crawl below); crawl state is not released.
+msearch is a personal, local live search engine for Vietnamese hymns, built to replace SearXNG's upstream engines for hymn searches. `hymncrawl` crawls the configured web sources (`config/sources.json`: truongca.com hymn categories and www.dieuca.net) politely: robots.txt, at least 5 s (by default; `-min-spacing`, floor 1 s) plus up to 60% jitter per request, resumable. `hymnindex` builds a read-only SQLite FTS5 search snapshot, and `hymnserve` serves a small local HTML interface plus a SearXNG-compatible JSON `/search` endpoint. Results show the title, a short highlighted lyric snippet and a link to the original page, never the full lyrics. JSON results with `categories` may link sheet files (PDF/image) directly. msearch stays personal, but a GitHub Actions workflow publishes the built index as a public release asset (see GitHub Actions crawl below); crawl state is not released.
 
 The fixture demo is the offline way to try it: it imports 14 invented Vietnamese hymn fixtures and needs no network. Try either `Đức Mẹ` or `duc me`: both find **Mảnh Trăng Dành Đức Mẹ**. The demo shows the original Vietnamese title, credits, opening line and a short highlighted lyric snippet. Each result links to its synthetic source page; asset addresses are shown only as text.
 
@@ -132,7 +132,9 @@ Full crawl:
 ./bin/hymncrawl -config config/sources.json -state "$data/state.sqlite" -max-requests 20000 -max-duration 24h
 ```
 
-Requests are serialized across hosts at about 6.5 s each on average. dieuca has about 7,900 posts (from its sitemap index), and truongca's 7 categories add their own pages, so a first full crawl takes most of a day. Ctrl+C is safe; rerun the same command to resume.
+`-min-spacing D` (default `5s`, at least `1s`) sets the minimum gap between requests to one host; jitter adds up to 60% of it, and a longer robots `Crawl-delay` still wins. Live mode only.
+
+With the default spacing, requests are serialized across hosts at about 6.5 s each on average. dieuca has about 7,900 posts (from its sitemap index), and truongca's 7 categories add their own pages, so a first full crawl takes most of a day. Ctrl+C is safe; rerun the same command to resume.
 
 Index and serve:
 
@@ -159,6 +161,13 @@ The `Crawl` workflow (`.github/workflows/crawl.yml`) crawls in chained jobs of u
 The release notes start with "Partial index" or "Complete index" and carry `index=partial|complete` and `pages=N`. "Partial" means the crawl pass had not finished when the index was built; a refresh run that hits its time limit also publishes a partial index, which can still contain everything from earlier passes. Read the marker with `gh release view index-latest -R nqminhuit/msearch`.
 
 Start with `gh workflow run crawl.yml -f allow_empty_state=true` for the first crawl, then `gh variable set CRAWL_SCHEDULE --body on` to enable the schedule (`gh variable delete CRAWL_SCHEDULE` disables it; the schedule is off until the variable is set). For a manual refresh, run `gh workflow run crawl.yml`.
+
+Dispatch inputs (the schedule uses the defaults):
+
+- `max_duration`: time limit per link as `Nm`, 1 to 330 (default `330m`).
+- `min_spacing`: minimum gap between requests to one host as `Ns`, 1 to 60 (default `5s`); jitter adds up to 60% of it. Both are passed along the chain.
+
+For example, `gh workflow run crawl.yml -f min_spacing=1s -f max_duration=5m`.
 
 Caveats:
 
