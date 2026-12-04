@@ -52,7 +52,7 @@ Overlaps (soft):
 
 ## Conductor handoff
 
-- **State:** T1–T15 are all merged into `master` (latest code merge `0375bdd`, T15). Every worker branch and worktree is cleaned up. The set `msearch` holds only the conductor, with no workers.
+- **State:** T1–T16 are all merged into `master` (latest code merge `40553e6`, T16). Every worker branch and worktree is cleaned up. The set `msearch` holds only the conductor, with no workers.
 - **Crawl status (2026-12-04):** the first Actions crawl ran 8 chained links (runs 46864280276 → 47242172695), saved ~17.6k pages and stopped at the chain limit; its state is in the Actions cache. `CRAWL_SCHEDULE=on` was set on 2026-12-04, so runs continue every 6 h from the cached state and republish `index-latest`. truongca's 7 categories are much larger than estimated (each link discovers ~2.6k more hymn URLs from listing pages). T16 (merged 40553e6) makes every link publish a partial index; run 47290012612 published the first partial index (17,703 pages) on 2026-12-04 and dispatched link 47291411433.
 - **Next for minh:**
   1. Download `index-latest` (partial until the crawl pass finishes; notes say `index=partial|complete`), verify sha256, serve with `hymnserve` built from current `master`.
