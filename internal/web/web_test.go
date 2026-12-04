@@ -37,7 +37,7 @@ func wantStatus(t *testing.T, w *httptest.ResponseRecorder, status int) {
 }
 
 func TestRoutesWithoutIndex(t *testing.T) {
-	h := New(nil)
+	h := New(nil, nil)
 	for _, tt := range []struct {
 		path     string
 		status   int
@@ -223,7 +223,7 @@ func fixtureHandler(t *testing.T, extra ...func(sourceID, origin string) state.H
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reader.Close() })
-	return reader, New(reader)
+	return reader, New(reader, nil)
 }
 
 func TestFixtureToIndexToWeb(t *testing.T) {
@@ -732,7 +732,7 @@ func TestSearchJSONBackendOutcomes(t *testing.T) {
 		wantJSONError(t, get(h, searchDucJSON), http.StatusGatewayTimeout)
 	})
 	t.Run("nil index", func(t *testing.T) {
-		wantJSONError(t, get(New(nil), searchXJSON), http.StatusServiceUnavailable)
+		wantJSONError(t, get(New(nil, nil), searchXJSON), http.StatusServiceUnavailable)
 	})
 }
 
@@ -1034,7 +1034,7 @@ func textDriveHandler(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reader.Close() })
-	return New(reader)
+	return New(reader, nil)
 }
 
 // The Drive PDF URL has no .pdf suffix, so collect must keep it through mentionsPDF.

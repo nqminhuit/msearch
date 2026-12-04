@@ -76,7 +76,7 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 	}
 	defer listener.Close()
 	logger.Info("serving hymn search", "address", listener.Addr().String(), "ready", idx != nil)
-	return serve(ctx, newServer(web.New(idx)), listener)
+	return serve(ctx, newServer(web.New(idx, logger)), listener)
 }
 
 func listenAddress(raw string) (netip.AddrPort, error) {
