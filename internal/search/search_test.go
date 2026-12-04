@@ -103,3 +103,59 @@ func TestImmutablePoolAppliesPragmasToEveryConnection(t *testing.T) {
 		t.Fatalf("unexpected pool stats: %+v", stats)
 	}
 }
+
+const testAssetOrigin = "https://synthetic.invalid"
+
+func TestDropFillers(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		in, out []string
+	}{
+		{"drops fillers", []string{"x", "sheet", "nhac", "pdf"}, []string{"x"}},
+		{"keeps all-filler input", []string{"sheet", "nhac"}, []string{"sheet", "nhac"}},
+		{"keeps plain word", []string{"x"}, []string{"x"}},
+		{"keeps word order", []string{"nhac", "x"}, []string{"x"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := dropFillers(tt.in); !reflect.DeepEqual(got, tt.out) {
+				t.Fatalf("dropFillers(%v) = %v, want %v", tt.in, got, tt.out)
+			}
+		})
+	}
+}
+
+func TestAssetKindsTypes(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		kind AssetKinds
+		want []string
+	}{
+		{"image", AssetImage, []string{assetTypeImage}},
+		{"pdf", AssetPDF, []string{assetTypePDF}},
+		{"both", AssetImage | AssetPDF, []string{assetTypeImage, assetTypePDF}},
+		{"page mode", 0, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.kind.types(); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("types() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestValidAssetRequiresSameOrigin(t *testing.T) {
+	for _, tt := range []struct {
+		name, url string
+		want      bool
+	}{
+		{"same origin", testAssetOrigin + "/sheets/a.pdf", true},
+		{"other origin", "https://evil.example/x.pdf", false},
+		{"http on https origin", "http://synthetic.invalid/sheets/a.pdf", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := validAsset(Asset{URL: tt.url, Type: assetTypePDF}, testAssetOrigin); got != tt.want {
+				t.Fatalf("validAsset(%q) = %v, want %v", tt.url, got, tt.want)
+			}
+		})
+	}
+}
