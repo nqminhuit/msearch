@@ -71,6 +71,7 @@ Overlaps (soft):
   - `gh` only via `GH_CONFIG_DIR=~/.config/gh-personal`; never `gh auth login/logout/switch`, because the keyring is shared with the work account.
   - Workers merge (squash) only on minh's in-pane OK, and do their own cleanup.
   - The conductor commits worker handoffs together with the board, on `master`.
+  - Fleet tool: `lazarus fleet` moved to `/opt/minh/linux-config/tools/fleet.sh` (also `fleet` in `~/.local/bin`); `lazarus.sh fleet` no longer works.
 
 ## Task
 
