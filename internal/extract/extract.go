@@ -6,12 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
+	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 
 	"msearch/internal/config"
+	"msearch/internal/index/snapshot"
+	"msearch/internal/state"
 )
 
 // Version is the parser version for state.Hymn.ParserVersion; bump it when output for the same input can change.
@@ -30,10 +35,32 @@ type Page struct {
 	// TitleFallback: title rules were given but none matched non-blank text, so Title came from h1 or <title>.
 	TitleFallback bool
 	Fallback      bool // content selectors were given but none matched, so Text is the body fallback (template drift signal for T5a)
+	Assets        []state.Asset
 }
 
-// Extract returns the page title and text. The input must already be UTF-8.
+// Rules configures ExtractAll. Assets are extracted only when Base is set.
+type Rules struct {
+	Content, Exclude []config.Selector
+	Title            []config.SelectorPath
+	Assets           []config.AssetRule
+	AssetHosts       []string
+	Base             *url.URL // the page's final URL, for resolving links and the source origin
+}
+
+const (
+	maxLabelRunes = 200
+	driveURLFmt   = "https://drive.google.com/uc?export=download&id="
+)
+
+var driveFileURL = regexp.MustCompile(`^https://drive\.google\.com/file/d/([A-Za-z0-9_-]+)/(view|preview)`)
+
+// Extract returns the page title and text, without assets. The input must already be UTF-8.
 func Extract(r io.Reader, content, exclude []config.Selector, titleRules []config.SelectorPath) (Page, error) {
+	return ExtractAll(r, Rules{Content: content, Exclude: exclude, Title: titleRules})
+}
+
+// ExtractAll returns the page title, text and asset links. The input must already be UTF-8.
+func ExtractAll(r io.Reader, rules Rules) (Page, error) {
 	raw, err := io.ReadAll(io.LimitReader(r, maxInputBytes+1))
 	if err != nil {
 		return Page{}, fmt.Errorf("extract: read page: %w", err)
@@ -46,8 +73,16 @@ func Extract(r io.Reader, content, exclude []config.Selector, titleRules []confi
 	if err != nil {
 		return Page{}, fmt.Errorf("extract: parse page: %w", err)
 	}
+	skipped := func(n *html.Node) bool { return alwaysSkipped(n) || matchesAny(rules.Exclude, n) }
+	page, err := pageText(doc, rules.Content, rules.Title, skipped)
+	if err != nil {
+		return Page{}, err
+	}
+	page.Assets = extractAssets(doc, rules, skipped)
+	return page, nil
+}
 
-	skipped := func(n *html.Node) bool { return alwaysSkipped(n) || matchesAny(exclude, n) }
+func pageText(doc *html.Node, content []config.Selector, titleRules []config.SelectorPath, skipped func(*html.Node) bool) (Page, error) {
 	title := ruleTitle(doc, titleRules, skipped)
 	titleFallback := false
 	if title == "" {
@@ -316,4 +351,108 @@ func displayText(root *html.Node, skipped func(*html.Node) bool) string {
 	}
 	collect(root)
 	return text.String()
+}
+
+// extractAssets walks the document once and returns up to snapshot.MaxAssets
+// links in document order. The first matching rule wins for each element.
+func extractAssets(doc *html.Node, rules Rules, skipped func(*html.Node) bool) []state.Asset {
+	if len(rules.Assets) == 0 || rules.Base == nil {
+		return nil
+	}
+	origin := rules.Base.Scheme + "://" + rules.Base.Host
+	var assets []state.Asset
+	seen := map[string]bool{}
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if len(assets) >= snapshot.MaxAssets {
+			return
+		}
+		if n.Type == html.ElementNode {
+			if skipped(n) {
+				return
+			}
+			for _, rule := range rules.Assets {
+				link, ok := assetLink(n, rule, rules, origin)
+				if !ok {
+					continue
+				}
+				if !seen[link] {
+					seen[link] = true
+					assets = append(assets, state.Asset{URL: link, Label: assetLabel(n, skipped), Type: rule.Type})
+				}
+				break
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
+	return assets
+}
+
+// assetLink returns the final allowlisted URL if n is a candidate for rule.
+func assetLink(n *html.Node, rule config.AssetRule, rules Rules, origin string) (string, bool) {
+	if n.Namespace != "" || n.Data != rule.Tag {
+		return "", false
+	}
+	key := "src"
+	if rule.Tag == "a" {
+		key = "href"
+	}
+	val, _ := attr(n, key)
+	if strings.TrimSpace(val) == "" || !withinAny(n, rule.Within) {
+		return "", false
+	}
+	ref, err := url.Parse(strings.TrimSpace(val))
+	if err != nil {
+		return "", false
+	}
+	abs := rules.Base.ResolveReference(ref)
+	abs.Fragment, abs.RawFragment = "", ""
+	if abs.Scheme != "https" || abs.Host == "" || abs.User != nil {
+		return "", false
+	}
+	link := abs.String()
+	if !rule.URL.MatchString(link) {
+		return "", false
+	}
+	if rule.Drive {
+		m := driveFileURL.FindStringSubmatch(link)
+		if m == nil {
+			return "", false
+		}
+		link = driveURLFmt + m[1]
+	}
+	return link, snapshot.AllowedAssetLink(link, origin, rules.AssetHosts)
+}
+
+// withinAny reports whether some ancestor-or-self of n matches a path; no paths means the whole document.
+func withinAny(n *html.Node, paths []config.SelectorPath) bool {
+	if len(paths) == 0 {
+		return true
+	}
+	for a := n; a != nil; a = a.Parent {
+		for _, p := range paths {
+			if p.Matches(a) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func assetLabel(n *html.Node, skipped func(*html.Node) bool) string {
+	var label string
+	switch n.Data {
+	case "a":
+		label = collapsedText(n, skipped)
+	case "img":
+		alt, _ := attr(n, "alt")
+		label = strings.Join(strings.FieldsFunc(alt, unicode.IsSpace), " ")
+	}
+	if utf8.RuneCountInString(label) > maxLabelRunes {
+		label = string([]rune(label)[:maxLabelRunes])
+	}
+	return label
 }

@@ -16,6 +16,22 @@ import (
 
 const SyntheticSourceID = "synthetic"
 
+// Asset types and the Google Drive origin that drive rules rewrite to.
+const (
+	AssetTypePDF   = "pdf"
+	AssetTypeImage = "image"
+	DriveOrigin    = "https://drive.google.com"
+)
+
+// AssetRule selects PDF or image sheet links from a page.
+type AssetRule struct {
+	Type   string // AssetTypePDF or AssetTypeImage
+	Tag    string // a, img or iframe
+	Within []SelectorPath
+	URL    *regexp.Regexp
+	Drive  bool // rewrite a Drive file link to a direct download
+}
+
 type LyricMode string
 
 const (
@@ -77,6 +93,29 @@ type Source struct {
 	Exclude []Selector     `json:"exclude,omitempty"`
 	// Title rules are tried in order before the default h1/<title>.
 	Title []SelectorPath `json:"title,omitempty"`
+	// Assets select sheet links per hymn page; AssetHosts are the extra HTTPS
+	// origins those links may point to.
+	Assets     []AssetRule `json:"assets,omitempty"`
+	AssetHosts []string    `json:"asset_hosts,omitempty"`
+}
+
+type assetRuleJSON struct {
+	Type   string   `json:"type"`
+	Tag    string   `json:"tag"`
+	Within []string `json:"within,omitempty"`
+	URL    string   `json:"url"`
+	Drive  bool     `json:"drive,omitempty"`
+}
+
+func (r AssetRule) MarshalJSON() ([]byte, error) {
+	out := assetRuleJSON{Type: r.Type, Tag: r.Tag, Drive: r.Drive}
+	for _, w := range r.Within {
+		out.Within = append(out.Within, w.String())
+	}
+	if r.URL != nil {
+		out.URL = r.URL.String()
+	}
+	return json.Marshal(out)
 }
 
 // SitemapMode says where a web source finds sitemaps.
@@ -89,6 +128,9 @@ const (
 	maxSelectors    = 32
 	maxPatternBytes = 512
 	maxUserAgent    = 512
+	// MaxAssetRules caps the asset rules of a source; MaxAssetHosts its asset hosts.
+	MaxAssetRules = 8
+	MaxAssetHosts = 8
 )
 
 var (
@@ -113,8 +155,9 @@ func (src Source) validateSynthetic() error {
 		return errors.New(`lyric_mode must be "synthetic" or "metadata-only"`)
 	}
 	if src.UserAgent != "" || len(src.Seeds) > 0 || src.Sitemaps != "" || len(src.SitemapURLs) > 0 || src.Follow != nil ||
-		src.Pages != nil || len(src.Content) > 0 || len(src.Exclude) > 0 || len(src.Title) > 0 {
-		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, sitemap_urls, follow, pages, content, exclude or title")
+		src.Pages != nil || len(src.Content) > 0 || len(src.Exclude) > 0 || len(src.Title) > 0 ||
+		len(src.Assets) > 0 || len(src.AssetHosts) > 0 {
+		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, sitemap_urls, follow, pages, content, exclude, title, assets or asset_hosts")
 	}
 	return nil
 }
@@ -167,7 +210,70 @@ func (src Source) validateWeb() error {
 			return err
 		}
 	}
-	return validTitle(src.Title)
+	if err := validTitle(src.Title); err != nil {
+		return err
+	}
+	return src.validateAssets()
+}
+
+func (src Source) validateAssets() error {
+	if len(src.Assets) > 0 && src.LyricMode != LyricModeText {
+		return errors.New(`assets require lyric_mode "text"`)
+	}
+	if len(src.Assets) > MaxAssetRules {
+		return fmt.Errorf("assets has more than %d rules", MaxAssetRules)
+	}
+	if len(src.AssetHosts) > MaxAssetHosts {
+		return fmt.Errorf("asset_hosts has more than %d entries", MaxAssetHosts)
+	}
+	hosts := map[string]bool{}
+	for _, h := range src.AssetHosts {
+		if !ValidAssetHost(h) || h == src.Origin || hosts[h] {
+			return fmt.Errorf("asset_hosts entry %q must be a unique https://host[:port] origin other than the source origin", h)
+		}
+		hosts[h] = true
+	}
+	for i, r := range src.Assets {
+		if err := r.validate(hosts[DriveOrigin]); err != nil {
+			return fmt.Errorf("assets[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func (r AssetRule) validate(driveAllowed bool) error {
+	if r.Type != AssetTypePDF && r.Type != AssetTypeImage {
+		return fmt.Errorf("type must be %q or %q", AssetTypePDF, AssetTypeImage)
+	}
+	if r.Tag != "a" && r.Tag != "img" && r.Tag != "iframe" {
+		return errors.New(`tag must be "a", "img" or "iframe"`)
+	}
+	if r.URL == nil || r.URL.String() == "" || len(r.URL.String()) > maxPatternBytes {
+		return fmt.Errorf("url must be 1 to %d bytes", maxPatternBytes)
+	}
+	if len(r.Within) > maxSelectors {
+		return fmt.Errorf("within has more than %d selectors", maxSelectors)
+	}
+	for _, p := range r.Within {
+		if !p.Valid() {
+			return errors.New("within has an invalid selector")
+		}
+	}
+	if r.Drive && (r.Type != AssetTypePDF || !driveAllowed) {
+		return fmt.Errorf("drive requires type %q and %s in asset_hosts", AssetTypePDF, DriveOrigin)
+	}
+	return nil
+}
+
+// ValidAssetHost reports whether h is an https://host[:port] origin with no path, query, fragment or credentials.
+func ValidAssetHost(h string) bool {
+	u, err := url.Parse(h)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" ||
+		u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" || u.ForceQuery {
+		return false
+	}
+	return h == "https://"+u.Host && h == strings.ToLower(h) && !strings.ContainsAny(h, " \\") &&
+		!strings.ContainsFunc(h, unicode.IsControl)
 }
 
 func validTitle(list []SelectorPath) error {
@@ -314,7 +420,8 @@ func Load(r io.Reader) (Config, error) {
 func decodeSource(raw json.RawMessage) (Source, error) {
 	var src Source
 	var userAgent, sitemaps, follow, pages *string
-	var seeds, sitemapURLs, content, exclude, title *[]string
+	var seeds, sitemapURLs, content, exclude, title, assetHosts *[]string
+	var assets *[]json.RawMessage
 	err := decodeObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
 		"id":           &src.ID,
 		"origin":       &src.Origin,
@@ -328,6 +435,8 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 		"content":      &content,
 		"exclude":      &exclude,
 		"title":        &title,
+		"assets":       &assets,
+		"asset_hosts":  &assetHosts,
 	})
 	if err != nil {
 		return Source{}, err
@@ -338,7 +447,7 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 	if err := json.Unmarshal(raw, &present); err != nil {
 		return Source{}, err
 	}
-	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "content", "exclude", "title"} {
+	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "content", "exclude", "title", "assets", "asset_hosts"} {
 		if v, ok := present[name]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return Source{}, fmt.Errorf("field %q must not be null", name)
 		}
@@ -394,7 +503,46 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 			src.Title = append(src.Title, path)
 		}
 	}
+	if assetHosts != nil {
+		src.AssetHosts = *assetHosts
+	}
+	if assets != nil {
+		for i, raw := range *assets {
+			rule, err := decodeAssetRule(raw)
+			if err != nil {
+				return Source{}, fmt.Errorf("field %q[%d]: %w", "assets", i, err)
+			}
+			src.Assets = append(src.Assets, rule)
+		}
+	}
 	return src, nil
+}
+
+func decodeAssetRule(raw json.RawMessage) (AssetRule, error) {
+	var rule AssetRule
+	var within *[]string
+	var pattern *string
+	err := decodeObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
+		"type": &rule.Type, "tag": &rule.Tag, "within": &within, "url": &pattern, "drive": &rule.Drive,
+	})
+	if err != nil {
+		return AssetRule{}, err
+	}
+	if pattern != nil {
+		if rule.URL, err = regexp.Compile(*pattern); err != nil {
+			return AssetRule{}, fmt.Errorf("field %q: %w", "url", err)
+		}
+	}
+	if within != nil {
+		for _, w := range *within {
+			path, err := ParseSelectorPath(w)
+			if err != nil {
+				return AssetRule{}, fmt.Errorf("field %q: %w", "within", err)
+			}
+			rule.Within = append(rule.Within, path)
+		}
+	}
+	return rule, nil
 }
 
 // decodeObject requires exact field names and rejects repeats. The decoder's

@@ -88,6 +88,8 @@ The mode is immutable for a source in an existing state database. Use a fresh st
 - `follow`: optional regular expression selecting listing pages whose links are followed. Without it no listing pages are followed.
 - `content` and `exclude`: optional lists of `#id`, `.class` or `tag` selectors for the text to keep and the parts to drop.
 - `title`: optional list of title selectors, each 1 to 4 `#id`/`.class`/`tag` selectors separated by single spaces (descendant match, e.g. `"h1 strong"`). They are tried in order; the first non-blank match is the title. Without a match the title is the first `h1`, then `<title>`.
+- `assets`: optional list (at most 8) of rules that link PDF or image sheets from a hymn page; allowed only with `lyric_mode` `text`. Each rule has `type` (`pdf` or `image`), `tag` (`a`, `img` or `iframe`, read from `href` or `src`), optional `within` (title-style selector paths; an ancestor-or-self must match, default the whole page), `url` (required regular expression matched unanchored against the absolute https URL with the fragment removed) and optional `drive` (rewrites a Google Drive `/file/d/<id>/view` or `/preview` link to a direct download; needs type `pdf` and `https://drive.google.com` in `asset_hosts`). The first matching rule wins per element, links are deduplicated, and at most 8 are kept per hymn. Assets are only linked, never fetched. Labels are the link text or image `alt`.
+- `asset_hosts`: optional list of extra `https://host[:port]` origins (no path; at most 8, none equal to `origin`) that asset links may point to. Assets on other hosts are dropped.
 
 Both regular expressions are matched unanchored against a same-origin link's request URI (the escaped path plus `?query` when present, no scheme or host, with fragments and tracking parameters removed), for example `/theloai/thanh-ca?p=2`, so anchor them yourself with `^`. A link that matches both is a page.
 
@@ -106,7 +108,9 @@ Both regular expressions are matched unanchored against a same-origin link's req
 }
 ```
 
-`config/sources.example.json` stays synthetic-only for the demo and tests. Changing `content`, `exclude` or `title` changes the parser version: the next run makes every stored page of that source due at once and fetches it in full for re-extraction (no skip, no conditional GET), within `-max-requests`; a rerun with the same `-state` continues. Pages whose last fetch failed keep their retry schedule. Changing `seeds`/`follow`/`pages` does not.
+`config/sources.example.json` stays synthetic-only for the demo and tests. Changing `content`, `exclude`, `title`, `assets` or `asset_hosts` changes the parser version: the next run makes every stored page of that source due at once and fetches it in full for re-extraction (no skip, no conditional GET), within `-max-requests`; a rerun with the same `-state` continues. Pages whose last fetch failed keep their retry schedule. Changing `seeds`/`follow`/`pages` does not.
+
+The search index now uses SchemaVersion 4, which records each source's `asset_hosts`. A new `hymnserve` rejects older `search.sqlite` files, so rebuild the index with `hymnindex` or download a newly published one.
 
 ## Live crawl
 

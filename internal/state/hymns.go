@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"msearch/internal/config"
+	"msearch/internal/index/snapshot"
 )
 
 // Source is the configuration persisted for a source. ID is a stable
@@ -28,6 +29,8 @@ type Source struct {
 	Enabled    bool
 	ConfigHash string
 	LyricMode  config.LyricMode
+	// AssetHosts are extra HTTPS origins the source's asset links may use.
+	AssetHosts []string
 }
 
 // UpsertSource inserts or updates source configuration without changing its
@@ -47,11 +50,24 @@ func (s *Store) UpsertSource(ctx context.Context, src Source) error {
 	if err != nil || u.Path != "" || strings.ContainsAny(src.Origin, "?#") {
 		return errors.New("state: source origin must be an HTTP(S) origin with no path, credentials, query or fragment")
 	}
+	if len(src.AssetHosts) > config.MaxAssetHosts {
+		return errors.New("state: too many asset hosts")
+	}
+	for _, h := range src.AssetHosts {
+		if !config.ValidAssetHost(h) {
+			return fmt.Errorf("state: invalid asset host %q: want an https://host[:port] origin", h)
+		}
+	}
+	hosts, err := json.Marshal(append([]string{}, src.AssetHosts...))
+	if err != nil {
+		return fmt.Errorf("state: encode asset hosts: %w", err)
+	}
 	_, err = s.db.ExecContext(ctx, `
-		INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode) VALUES (?, ?, ?, ?, ?)
+		INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode, asset_hosts_json) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET origin = excluded.origin, enabled = excluded.enabled,
-			config_hash = excluded.config_hash, lyric_mode = excluded.lyric_mode`,
-		src.ID, src.Origin, src.Enabled, src.ConfigHash, src.LyricMode)
+			config_hash = excluded.config_hash, lyric_mode = excluded.lyric_mode,
+			asset_hosts_json = excluded.asset_hosts_json`,
+		src.ID, src.Origin, src.Enabled, src.ConfigHash, src.LyricMode, string(hosts))
 	if err != nil {
 		return fmt.Errorf("state: upsert source: %w", err)
 	}
@@ -96,6 +112,7 @@ type ActiveHymn struct {
 	ID          int64
 	URLID       int64
 	Origin      string
+	AssetHosts  []string // the source's asset host allowlist; empty for legacy state
 	LyricMode   config.LyricMode
 	ContentHash string
 	ExtractedAt int64
@@ -125,8 +142,15 @@ func (s *Store) UpsertHymn(ctx context.Context, h Hymn) error {
 
 func upsertHymn(ctx context.Context, tx *sql.Tx, h Hymn, now int64) (int64, error) {
 	var mode config.LyricMode
-	if err := tx.QueryRowContext(ctx, `SELECT lyric_mode FROM sources WHERE id = ?`, h.SourceID).Scan(&mode); err != nil {
+	var origin, hostsJSON string
+	err := tx.QueryRowContext(ctx, `SELECT lyric_mode, origin, asset_hosts_json FROM sources WHERE id = ?`, h.SourceID).
+		Scan(&mode, &origin, &hostsJSON)
+	if err != nil {
 		return 0, fmt.Errorf("state: read hymn source policy: %w", err)
+	}
+	var hosts []string
+	if err := json.Unmarshal([]byte(hostsJSON), &hosts); err != nil {
+		return 0, fmt.Errorf("state: decode source asset hosts: %w", err)
 	}
 	switch mode {
 	case config.LyricModeMetadataOnly:
@@ -140,6 +164,11 @@ func upsertHymn(ctx context.Context, tx *sql.Tx, h Hymn, now int64) (int64, erro
 	}
 	if err := h.validate(); err != nil {
 		return 0, err
+	}
+	for i, asset := range h.Assets {
+		if !snapshot.AllowedAssetLink(asset.URL, origin, hosts) {
+			return 0, fmt.Errorf("state: hymn asset %d is not on the source origin or its asset hosts", i)
+		}
 	}
 	categories, assets, hash, err := encodeContent(h)
 	if err != nil {
@@ -187,7 +216,7 @@ func upsertHymn(ctx context.Context, tx *sql.Tx, h Hymn, now int64) (int64, erro
 // as one result so the caller need not hold a database connection open.
 func (s *Store) ReadActiveHymns(ctx context.Context) ([]ActiveHymn, error) {
 	if !s.readOnly {
-		return readActiveHymns(ctx, s.db, false)
+		return readActiveHymns(ctx, s.db, false, true)
 	}
 	// A writer can migrate legacy state after OpenReadOnly. Inspect the
 	// version and read the rows in the same committed SQLite snapshot.
@@ -212,12 +241,12 @@ func (s *Store) ReadActiveHymns(ctx context.Context) ([]ActiveHymn, error) {
 			return nil, errors.New("state: legacy schema version unexpectedly has explicit source lyric modes")
 		}
 	}
-	return readActiveHymns(ctx, tx, legacy)
+	return readActiveHymns(ctx, tx, legacy, version >= assetHostsVersion)
 }
 
 func readActiveHymns(ctx context.Context, reader interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}, legacy bool) ([]ActiveHymn, error) {
+}, legacy, hasAssetHosts bool) ([]ActiveHymn, error) {
 	// Do not return excluded fields even if a metadata-only row was populated
 	// outside the Store API. Only the v1 schema has an implicit mode.
 	fields := `s.lyric_mode,
@@ -227,8 +256,12 @@ func readActiveHymns(ctx context.Context, reader interface {
 	if legacy {
 		fields = `'synthetic', h.opening_line, h.lyrics, h.assets_json`
 	}
+	hostsField := `'[]'`
+	if hasAssetHosts {
+		hostsField = `s.asset_hosts_json`
+	}
 	rows, err := reader.QueryContext(ctx, `
-		SELECT h.id, u.id, s.id, s.origin, u.url, h.title, h.alternate_titles, h.composer, h.lyricist,
+		SELECT h.id, u.id, s.id, s.origin, `+hostsField+`, u.url, h.title, h.alternate_titles, h.composer, h.lyricist,
 			`+fields+`, h.categories_json, h.language, h.content_hash, h.parser_version, h.extracted_at, h.updated_at
 		FROM hymns AS h JOIN urls AS u ON h.url_id = u.id JOIN sources AS s ON u.source_id = s.id
 		WHERE s.enabled = 1 AND u.kind = 'hymn' AND u.status = 'active'
@@ -241,14 +274,17 @@ func readActiveHymns(ctx context.Context, reader interface {
 	var hymns []ActiveHymn
 	for rows.Next() {
 		var h ActiveHymn
-		var categories, assets string
-		if err := rows.Scan(&h.ID, &h.URLID, &h.SourceID, &h.Origin, &h.URL, &h.Title, &h.AlternateTitles,
+		var categories, assets, hosts string
+		if err := rows.Scan(&h.ID, &h.URLID, &h.SourceID, &h.Origin, &hosts, &h.URL, &h.Title, &h.AlternateTitles,
 			&h.Composer, &h.Lyricist, &h.LyricMode, &h.OpeningLine, &h.Lyrics, &assets, &categories, &h.Language,
 			&h.ContentHash, &h.ParserVersion, &h.ExtractedAt, &h.UpdatedAt); err != nil {
 			return nil, fmt.Errorf("state: scan active hymn: %w", err)
 		}
 		if !h.LyricMode.Valid() {
 			return nil, fmt.Errorf("state: invalid stored source lyric mode for hymn %d", h.ID)
+		}
+		if err := json.Unmarshal([]byte(hosts), &h.AssetHosts); err != nil {
+			return nil, fmt.Errorf("state: decode hymn %d asset hosts: %w", h.ID, err)
 		}
 		if err := json.Unmarshal([]byte(categories), &h.Categories); err != nil {
 			return nil, fmt.Errorf("state: decode hymn %d categories: %w", h.ID, err)

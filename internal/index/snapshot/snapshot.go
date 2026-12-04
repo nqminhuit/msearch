@@ -22,7 +22,10 @@ import (
 )
 
 // SchemaVersion identifies the tables, fields, and FTS settings of a snapshot.
-const SchemaVersion = 3
+const SchemaVersion = 4
+
+// MaxAssets caps the asset links stored for one hymn.
+const MaxAssets = 8
 
 // Metadata describes a validated snapshot. ContentID identifies the searchable
 // data and format, not the bytes of the SQLite file or when it was built.
@@ -35,6 +38,8 @@ type Metadata struct {
 	DocumentCount        int
 	SourceCounts         map[string]int
 	SourceOrigins        map[string]string // source ID to origin, for every source with a document
+	// SourceAssetHosts maps every source ID to the extra HTTPS origins its asset links may use.
+	SourceAssetHosts map[string][]string
 }
 
 // Fields encodes the metadata values for storage.
@@ -47,6 +52,10 @@ func (m Metadata) Fields() (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	assetHosts, err := json.Marshal(m.SourceAssetHosts)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]string{
 		"schema_version":        strconv.Itoa(m.SchemaVersion),
 		"normalization_version": m.NormalizationVersion,
@@ -56,6 +65,7 @@ func (m Metadata) Fields() (map[string]string, error) {
 		"document_count":        strconv.Itoa(m.DocumentCount),
 		"source_counts":         string(counts),
 		"source_origins":        string(origins),
+		"source_asset_hosts":    string(assetHosts),
 	}, nil
 }
 
@@ -71,7 +81,7 @@ func ReadMetadata(ctx context.Context, db *sql.DB) (Metadata, error) {
 	}
 	rows, err := db.QueryContext(ctx, `SELECT key, value FROM metadata WHERE key IN (
 		'schema_version', 'normalization_version', 'builder_version', 'built_at', 'content_id',
-		'document_count', 'source_counts', 'source_origins')`)
+		'document_count', 'source_counts', 'source_origins', 'source_asset_hosts')`)
 	if err != nil {
 		return Metadata{}, fmt.Errorf("read metadata: %w", err)
 	}
@@ -90,7 +100,7 @@ func ReadMetadata(ctx context.Context, db *sql.DB) (Metadata, error) {
 	if err := rows.Err(); err != nil {
 		return Metadata{}, fmt.Errorf("read metadata: %w", err)
 	}
-	if len(fields) != 8 {
+	if len(fields) != 9 {
 		return Metadata{}, errors.New("missing required metadata")
 	}
 	if fields["schema_version"] != strconv.Itoa(version) || fields["normalization_version"] != normalize.Version {
@@ -110,14 +120,16 @@ func ReadMetadata(ctx context.Context, db *sql.DB) (Metadata, error) {
 	}
 	var counts map[string]int
 	var origins map[string]string
+	var assetHosts map[string][]string
 	if json.Unmarshal([]byte(fields["source_counts"]), &counts) != nil ||
-		json.Unmarshal([]byte(fields["source_origins"]), &origins) != nil || !validSources(counts, origins, count) {
+		json.Unmarshal([]byte(fields["source_origins"]), &origins) != nil || !validSources(counts, origins, count) ||
+		json.Unmarshal([]byte(fields["source_asset_hosts"]), &assetHosts) != nil || !validAssetHosts(assetHosts, origins) {
 		return Metadata{}, errors.New("invalid source metadata")
 	}
 	return Metadata{
 		SchemaVersion: version, NormalizationVersion: normalize.Version, BuilderVersion: fields["builder_version"],
 		BuiltAt: builtAt.UTC(), ContentID: contentID, DocumentCount: count, SourceCounts: counts,
-		SourceOrigins: origins,
+		SourceOrigins: origins, SourceAssetHosts: assetHosts,
 	}, nil
 }
 
@@ -138,6 +150,27 @@ func validSources(counts map[string]int, origins map[string]string, total int) b
 		sum += n
 	}
 	return sum == total
+}
+
+// validAssetHosts requires one entry per source, each a valid HTTPS origin other than the source's own.
+func validAssetHosts(hosts map[string][]string, origins map[string]string) bool {
+	if len(hosts) != len(origins) {
+		return false
+	}
+	for id, list := range hosts {
+		origin, ok := origins[id]
+		if !ok || len(list) > config.MaxAssetHosts {
+			return false
+		}
+		seen := map[string]bool{}
+		for _, h := range list {
+			if !config.ValidAssetHost(h) || h == origin || seen[h] {
+				return false
+			}
+			seen[h] = true
+		}
+	}
+	return true
 }
 
 // FileURI treats path as a local filename, never as a SQLite URI or DSN.
@@ -175,4 +208,17 @@ func SameOriginLink(raw, origin string) bool {
 
 func badURLChars(s string) bool {
 	return strings.ContainsRune(s, '\\') || strings.IndexFunc(s, unicode.IsControl) >= 0
+}
+
+// AllowedAssetLink accepts a display link on the source origin or on one of its allowlisted asset hosts.
+func AllowedAssetLink(raw, origin string, hosts []string) bool {
+	if SameOriginLink(raw, origin) {
+		return true
+	}
+	for _, h := range hosts {
+		if SameOriginLink(raw, h) {
+			return true
+		}
+	}
+	return false
 }

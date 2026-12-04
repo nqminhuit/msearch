@@ -283,7 +283,7 @@ func (i *Index) find(ctx context.Context, match, source, category string, limit,
 			return nil, errors.New("search: invalid result source")
 		}
 		for _, asset := range r.Assets {
-			if !snapshot.SameOriginLink(asset.URL, origin) {
+			if !snapshot.AllowedAssetLink(asset.URL, origin, i.meta.SourceAssetHosts[r.SourceID]) {
 				return nil, errors.New("search: invalid result asset URL")
 			}
 		}
