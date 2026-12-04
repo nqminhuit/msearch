@@ -9,6 +9,10 @@
       "agent": "conductor",
       "start": "read docs/handoff/msearch.md and plan with me",
       "stop": "Bring the board up to date and write the Conductor handoff section, then stop."
+    },
+    {
+      "name": "T19",
+      "start": "Read docs/handoff/T19.md first, then docs/handoff/msearch.md. Plan T19 with minh, then implement via stacea → chacea → review."
     }
   ]
 }
