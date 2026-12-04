@@ -22,7 +22,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T13 | README matches v1 (intro, `/search` bullet, `title` refetch note, schema note, no ticket names) | merged (dd625e1) | [#14](https://github.com/nqminhuit/msearch/pull/14) | – | done |
 | T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | merged (de5306f) | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | done; check `outdated` in the next full crawl |
 | T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, refresh every 6 h | merged (0375bdd); schedule gated on repo variable `CRAWL_SCHEDULE` (not yet on); state in Actions cache only; 10 min test passed; first full chain running (run 46864280276, from 10:44 UTC) | [#16](https://github.com/nqminhuit/msearch/pull/16) | – | minh: when `index-latest` is published, verify download + sha256 per README, then `CRAWL_SCHEDULE=on` |
-| T16 | Actions: chain-limit stop ends green with a notice; each link publishes a partial index to `index-latest`; job-level concurrency so skipped cron runs never replace a queued link | merged (40553e6, merge commit) | [#17](https://github.com/nqminhuit/msearch/pull/17) | – | first live run 47290012612 passed: partial `index-latest` published (17,703 pages, 55 MB), next link 47291411433 dispatched | minh: `CRAWL_SCHEDULE=on` |
+| T16 | Actions: chain-limit stop ends green with a notice; each link publishes a partial index to `index-latest`; job-level concurrency so skipped cron runs never replace a queued link | merged (40553e6, merge commit) | [#17](https://github.com/nqminhuit/msearch/pull/17) | – | first live run 47290012612 passed: partial `index-latest` published (17,703 pages, 55 MB), next link 47291411433 dispatched | – | done; `CRAWL_SCHEDULE=on` set 2026-12-04, crawl continues every 6 h |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -53,10 +53,10 @@ Overlaps (soft):
 ## Conductor handoff
 
 - **State:** T1–T15 are all merged into `master` (latest code merge `0375bdd`, T15). Every worker branch and worktree is cleaned up. The set `msearch` holds only the conductor, with no workers.
-- **Crawl status (2026-12-04):** the first Actions crawl ran 8 chained links (runs 46864280276 → 47242172695), saved ~17.6k pages and stopped at the chain limit; its state is in the Actions cache. `CRAWL_SCHEDULE` is not set, so nothing continues it until minh turns the schedule on or dispatches a new chain. truongca's 7 categories are much larger than estimated (each link discovers ~2.6k more hymn URLs from listing pages). T16 (merged 40553e6) makes every link publish a partial index; run 47290012612 published the first partial index (17,703 pages) on 2026-12-04 and dispatched link 47291411433.
+- **Crawl status (2026-12-04):** the first Actions crawl ran 8 chained links (runs 46864280276 → 47242172695), saved ~17.6k pages and stopped at the chain limit; its state is in the Actions cache. `CRAWL_SCHEDULE=on` was set on 2026-12-04, so runs continue every 6 h from the cached state and republish `index-latest`. truongca's 7 categories are much larger than estimated (each link discovers ~2.6k more hymn URLs from listing pages). T16 (merged 40553e6) makes every link publish a partial index; run 47290012612 published the first partial index (17,703 pages) on 2026-12-04 and dispatched link 47291411433.
 - **Next for minh:**
-  1. When `index-latest` is published, download it and verify the sha256 per the README.
-  2. Turn on the 6-hourly refresh: `GH_CONFIG_DIR=~/.config/gh-personal gh variable set CRAWL_SCHEDULE --body on`.
+  1. Download `index-latest` (partial until the crawl pass finishes; notes say `index=partial|complete`), verify sha256, serve with `hymnserve` built from current `master`.
+  2. The 6-hourly schedule is on (`CRAWL_SCHEDULE=on`); later runs republish the index when it changes.
   3. From the first index, check truongca's page count, the `outdated` and `fallbacks` counters, and re-time a common-word search (offline estimate ~20–30 ms).
   4. When SearXNG is set up, fill in its podman network and alias in the README container example and test the `json_engine` entry (`!ms`).
 - **Candidate tickets (not planned; propose to minh first):**
