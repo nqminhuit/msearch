@@ -2,7 +2,7 @@
 # Runs one crawl link and decides the next action (continue, publish, limit or stop).
 set -euo pipefail
 
-: "${STATE_DIR:?}" "${MAX_DURATION:?}" "${CHAIN:?}" "${MAX_CHAIN:?}"
+: "${STATE_DIR:?}" "${MAX_DURATION:?}" "${MIN_SPACING:?}" "${CHAIN:?}" "${MAX_CHAIN:?}"
 HYMNCRAWL="${HYMNCRAWL:-./bin/hymncrawl}"
 out="${GITHUB_OUTPUT:-/dev/null}"
 db="$STATE_DIR/state.sqlite"
@@ -22,7 +22,7 @@ before=$(run_count)
 if [ -f "$db" ]; then echo "state_exists=true" >>"$out"; fi
 
 status=0
-"$HYMNCRAWL" -config config/sources.json -state "$db" -max-requests 20000 -max-duration "$MAX_DURATION" || status=$?
+"$HYMNCRAWL" -config config/sources.json -state "$db" -max-requests 20000 -max-duration "$MAX_DURATION" -min-spacing "$MIN_SPACING" || status=$?
 
 if [ -f "$db" ]; then echo "state_exists=true" >>"$out"; else echo "state_exists=false" >>"$out"; fi
 

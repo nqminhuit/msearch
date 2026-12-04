@@ -229,7 +229,7 @@ func TestWebConfigMapsToLiveRun(t *testing.T) {
 		t.Fatalf("live calls = %d, want 1", len(*calls))
 	}
 	got := (*calls)[0]
-	if got.MaxRequests != 7 || got.MaxDuration != 2*time.Minute || got.UserAgent != "msearch/0.1 (+local)" || got.ConfigHash == "" {
+	if got.MaxRequests != 7 || got.MaxDuration != 2*time.Minute || got.MinSpacing != 5*time.Second || got.UserAgent != "msearch/0.1 (+local)" || got.ConfigHash == "" {
 		t.Fatalf("live config = %+v", got)
 	}
 	if len(got.Sources) != 1 {
@@ -241,6 +241,18 @@ func TestWebConfigMapsToLiveRun(t *testing.T) {
 		src.Rules.Pages == nil || src.Rules.Pages.String() != `^/nhac/\d+-` || src.Rules.Follow != nil ||
 		len(src.Content) != 0 || len(src.Exclude) != 0 || src.ConfigHash == "" {
 		t.Fatalf("mapped source = %+v", src)
+	}
+}
+
+func TestWebConfigPassesMinSpacing(t *testing.T) {
+	calls := stubRunLive(t)
+	cfg := writeConfig(t, `{"sources":[`+webSourceJSON+`]}`)
+	args := []string{"-config", cfg, "-state", filepath.Join(t.TempDir(), "state.sqlite"), "-min-spacing", "1s"}
+	if err := run(t.Context(), args, io.Discard, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if len(*calls) != 1 || (*calls)[0].MinSpacing != time.Second {
+		t.Fatalf("live calls = %+v, want one call with MinSpacing 1s", *calls)
 	}
 }
 
@@ -279,6 +291,9 @@ func TestLiveModeRejectsInvalidFlagsAndSources(t *testing.T) {
 		{"max-requests in fixture mode", []string{"-config", synthetic, "-fixtures", validFixtures, "-state", statePath, "-max-requests", "5"}, "fixture mode makes no requests"},
 		{"zero max-requests", []string{"-config", web, "-state", statePath, "-max-requests", "0"}, "must be positive"},
 		{"zero max-duration", []string{"-config", web, "-state", statePath, "-max-duration", "0"}, "must be positive"},
+		{"min-spacing below floor", []string{"-config", web, "-state", statePath, "-min-spacing", "999ms"}, "at least 1s"},
+		{"zero min-spacing", []string{"-config", web, "-state", statePath, "-min-spacing", "0"}, "at least 1s"},
+		{"min-spacing in fixture mode", []string{"-config", synthetic, "-fixtures", validFixtures, "-state", statePath, "-min-spacing", "2s"}, "fixture mode makes no requests"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := run(t.Context(), tc.args, io.Discard, logger)

@@ -38,7 +38,7 @@ func (f *Fetcher) attempt(ctx context.Context, dst destination, v Validators, li
 	if v.LastModified != "" {
 		req.Header.Set("If-Modified-Since", v.LastModified)
 	}
-	r.jitter = max(0, min(f.opt.jitter(), maxJitter))
+	r.jitter = max(0, min(f.opt.jitter(), f.maxJitter))
 	if err := f.admit(ctx, dst, expires, r.jitter); err != nil {
 		return r, err
 	}
@@ -63,7 +63,7 @@ func (f *Fetcher) attempt(ctx context.Context, dst destination, v Validators, li
 	// a slow transaction, dial, or response cannot use up the spacing.
 	defer func() {
 		r.finished = f.opt.now()
-		delay := max(minSpacing, f.delays[dst.url.Hostname()])
+		delay := max(f.minSpacing, f.delays[dst.url.Hostname()])
 		if gateErr := f.extendSpacing(dst, r.finished.Add(delay).Add(r.jitter)); gateErr != nil {
 			r.Body = nil
 			err = gateErr

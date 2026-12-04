@@ -122,7 +122,7 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 		return robotsPolicy{}, &RobotsError{Status: r.Status, RetryAt: entry.NextRetryAt,
 			Review: verdict == robots.FetchPauseReview, Cause: fetchErr}
 	}
-	if delay := p.rules.CrawlDelay(); delay > max(f.delays[host], minSpacing) {
+	if delay := p.rules.CrawlDelay(); delay > max(f.delays[host], f.minSpacing) {
 		// The completed attempt was paced with the previously known delay.
 		// Extend from completion even if this new policy isn't cached.
 		if err := f.extendSpacing(dst, r.finished.Add(delay).Add(r.jitter)); err != nil {

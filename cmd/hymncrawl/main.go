@@ -49,8 +49,9 @@ func run(ctx context.Context, args []string, flagOutput io.Writer, logger *slog.
 	statePath := flags.String("state", "", "local SQLite state filename (required)")
 	maxRequests := flags.Int64("max-requests", defaultMaxRequests, "live mode: maximum requests in this run, including robots.txt")
 	maxDuration := flags.Duration("max-duration", defaultMaxDuration, "live mode: maximum run duration")
+	minSpacing := flags.Duration("min-spacing", crawl.DefaultMinSpacing, "live mode: minimum gap between requests to one host (at least 1s); jitter adds up to 60%")
 	flags.Usage = func() {
-		fmt.Fprintln(flagOutput, "Usage: hymncrawl -state PATH [-config PATH] [-fixtures DIR] [-max-requests N] [-max-duration D]")
+		fmt.Fprintln(flagOutput, "Usage: hymncrawl -state PATH [-config PATH] [-fixtures DIR] [-max-requests N] [-max-duration D] [-min-spacing D]")
 		fmt.Fprintln(flagOutput, "A config with one synthetic source imports fixtures (-fixtures; no requests are made).")
 		fmt.Fprintln(flagOutput, "A config of web sources crawls them live; rerun with the same -state to resume.")
 		flags.PrintDefaults()
@@ -76,24 +77,28 @@ func run(ctx context.Context, args []string, flagOutput io.Writer, logger *slog.
 		return errors.New("-max-requests and -max-duration must be positive")
 	}
 
+	if *minSpacing < crawl.MinSpacingFloor {
+		return errors.New("-min-spacing must be at least 1s")
+	}
+
 	cfg, err := sources.LoadConfig(*configPath)
 	if err != nil {
 		return err
 	}
 	if len(cfg.Sources) == 1 && cfg.Sources[0].ID == config.SyntheticSourceID {
-		if explicit["max-requests"] || explicit["max-duration"] {
-			return errors.New("fixture mode makes no requests; -max-requests and -max-duration do not apply")
+		if explicit["max-requests"] || explicit["max-duration"] || explicit["min-spacing"] {
+			return errors.New("fixture mode makes no requests; -max-requests, -max-duration and -min-spacing do not apply")
 		}
 		return runFixtures(ctx, cfg.Sources[0], *fixtureDir, *statePath, logger)
 	}
 	if explicit["fixtures"] {
 		return errors.New("-fixtures given but fixture mode needs exactly one synthetic source")
 	}
-	return runWeb(ctx, cfg, *statePath, *maxRequests, *maxDuration, logger)
+	return runWeb(ctx, cfg, *statePath, *maxRequests, *maxDuration, *minSpacing, logger)
 }
 
-func runWeb(ctx context.Context, cfg config.Config, statePath string, maxRequests int64, maxDuration time.Duration, logger *slog.Logger) error {
-	live := crawl.LiveConfig{MaxRequests: maxRequests, MaxDuration: maxDuration}
+func runWeb(ctx context.Context, cfg config.Config, statePath string, maxRequests int64, maxDuration, minSpacing time.Duration, logger *slog.Logger) error {
+	live := crawl.LiveConfig{MaxRequests: maxRequests, MaxDuration: maxDuration, MinSpacing: minSpacing}
 	var agentIDs []string
 	for _, src := range cfg.Sources {
 		if src.ID == config.SyntheticSourceID {
