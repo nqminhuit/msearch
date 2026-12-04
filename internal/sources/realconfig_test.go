@@ -49,6 +49,18 @@ func TestRealSourcesConfig(t *testing.T) {
 	assertSelectors(t, "dieuca content", dc.Content, ".post-body")
 	assertSelectors(t, "dieuca exclude", dc.Exclude, "header")
 
+	if len(tc.Assets) != 2 || len(tc.AssetHosts) != 0 {
+		t.Fatalf("truongca assets = %d, hosts = %v; want 2 rules and no hosts", len(tc.Assets), tc.AssetHosts)
+	}
+	if len(dc.Assets) != 2 || len(dc.AssetHosts) != 1 || dc.AssetHosts[0] != config.DriveOrigin {
+		t.Fatalf("dieuca assets = %d, hosts = %v; want 2 rules and the Drive host", len(dc.Assets), dc.AssetHosts)
+	}
+	for _, r := range dc.Assets {
+		if !r.Drive {
+			t.Fatalf("dieuca asset rule %+v; want drive", r)
+		}
+	}
+
 	for _, seed := range tc.Seeds {
 		if got := linkRules(tc).Classify(seed); got != LinkFollow {
 			t.Fatalf("truongca seed %s classified as %v, want LinkFollow", seed, got)

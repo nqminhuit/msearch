@@ -24,7 +24,10 @@ type Store struct {
 	readOnly bool
 }
 
-const legacySyntheticVersion = 1
+const (
+	legacySyntheticVersion = 1
+	assetHostsVersion      = 6 // first schema with sources.asset_hosts_json
+)
 
 // Open opens or creates the SQLite file at path, applies pending migrations,
 // and refuses schemas newer than this binary supports. Path is always a

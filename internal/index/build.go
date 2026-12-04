@@ -167,11 +167,20 @@ func prepare(ctx context.Context, hymns []state.ActiveHymn) ([]document, Metadat
 		byOrigin[origin] = true
 	}
 	meta.SourceOrigins = origins
+	assetHosts := map[string][]string{}
+	for _, h := range hymns {
+		hosts := append([]string{}, h.AssetHosts...)
+		if prev, ok := assetHosts[h.SourceID]; ok && !slices.Equal(prev, hosts) {
+			return nil, Metadata{}, fmt.Errorf("index: source %q has conflicting asset hosts", h.SourceID)
+		}
+		assetHosts[h.SourceID] = hosts
+	}
+	meta.SourceAssetHosts = assetHosts
 	// Hash the format versions and exact stored display/search fields in stable
 	// ID order, not parser versions, dates, builder versions or state hashes.
 	hash := sha256.New()
 	enc := json.NewEncoder(hash)
-	if err := enc.Encode([]any{"hymn-index-content", meta.SchemaVersion, meta.NormalizationVersion, origins}); err != nil {
+	if err := enc.Encode([]any{"hymn-index-content", meta.SchemaVersion, meta.NormalizationVersion, origins, assetHosts}); err != nil {
 		return nil, Metadata{}, err
 	}
 	docs := make([]document, 0, len(hymns))
@@ -208,8 +217,11 @@ func prepareDocument(h state.ActiveHymn, origin string) (document, error) {
 	switch h.LyricMode {
 	case config.LyricModeSynthetic, config.LyricModeText:
 		opening, lyrics = h.OpeningLine, h.Lyrics
+		if len(h.Assets) > snapshot.MaxAssets {
+			return document{}, errors.New("too many assets")
+		}
 		for _, asset := range h.Assets {
-			if !snapshot.SameOriginLink(asset.URL, origin) {
+			if !snapshot.AllowedAssetLink(asset.URL, origin, h.AssetHosts) {
 				return document{}, errors.New("invalid asset URL")
 			}
 		}

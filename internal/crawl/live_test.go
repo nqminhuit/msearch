@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1820,4 +1821,87 @@ func TestLiveSelectorChangeResumesAfterCap(t *testing.T) {
 		}
 	}
 	wantOutcome(t, path, OutcomeDone, OutcomeMaxRequests, OutcomeDone)
+}
+
+func TestSourceVersionWithoutAssetRulesMatchesExtractionVersion(t *testing.T) {
+	content := []config.Selector{{Kind: config.SelectTag, Name: "div"}}
+	exclude := []config.Selector{{Kind: config.SelectClass, Name: "share"}}
+	title := []config.SelectorPath{mustTitlePath(t, "h1 strong")}
+	src := LiveSource{Content: content, Exclude: exclude, Title: title}
+	if got, want := sourceVersion(src), extractionVersion(content, exclude, title); got != want {
+		t.Fatalf("sourceVersion = %q; want extractionVersion %q", got, want)
+	}
+}
+
+func TestSourceVersionTracksAssetRulesAndHosts(t *testing.T) {
+	content := []config.Selector{{Kind: config.SelectTag, Name: "div"}}
+	rule := func(pattern string) config.AssetRule {
+		return config.AssetRule{Type: config.AssetTypeImage, Tag: "img", URL: regexp.MustCompile(pattern)}
+	}
+	base := LiveSource{Content: content}
+	withRule := base
+	withRule.Assets = []config.AssetRule{rule(`^https://a\.example/`)}
+	withHost := withRule
+	withHost.AssetHosts = []string{"https://h1.example"}
+	withTwoHosts := withRule
+	withTwoHosts.AssetHosts = []string{"https://h1.example", "https://h2.example"}
+	cases := []struct {
+		name string
+		src  LiveSource
+	}{
+		{"no rules", base},
+		{"added rule", withRule},
+		{"changed regexp", func() LiveSource {
+			s := base
+			s.Assets = []config.AssetRule{rule(`^https://b\.example/`)}
+			return s
+		}()},
+		{"added host", withHost},
+		{"added second host", withTwoHosts},
+	}
+	seen := map[string]string{}
+	for _, tc := range cases {
+		v := sourceVersion(tc.src)
+		if again := sourceVersion(tc.src); again != v {
+			t.Fatalf("%s: sourceVersion not stable: %q then %q", tc.name, v, again)
+		}
+		for name, other := range seen {
+			if other == v {
+				t.Fatalf("%s and %s share version %q; want distinct", tc.name, name, v)
+			}
+		}
+		seen[tc.name] = v
+	}
+}
+
+func TestLiveStoresOnlyHTTPSAllowlistedAssets(t *testing.T) {
+	const assetHost = "https://sheets.example"
+	page := `<!doctype html><html><head><title>Mẫu</title></head><body><h1>Bài Mẫu</h1><div>` +
+		`<p>Lời ca</p>` +
+		`<img src="` + assetHost + `/p/1-0.jpg" alt="Trang 1">` +
+		`<img src="/p/2-0.jpg" alt="Trang 2">` +
+		`</div></body></html>`
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, textHTML, page),
+		})
+	})
+	src := fixtureSource(base, hymnPrefix+"1")
+	src.AssetHosts = []string{assetHost}
+	src.Assets = []config.AssetRule{{Type: config.AssetTypeImage, Tag: "img", URL: regexp.MustCompile(`^https://sheets\.example/p/`)}}
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	mustRun(t, s, liveConfig(src), opt)
+
+	hymn, ok := activeHymns(t, s)[base+hymnPrefix+"1"]
+	if !ok {
+		t.Fatal("hymn not stored")
+	}
+	wantAssets := []state.Asset{{URL: assetHost + "/p/1-0.jpg", Label: "Trang 1", Type: config.AssetTypeImage}}
+	if !reflect.DeepEqual(hymn.Assets, wantAssets) {
+		t.Fatalf("assets = %+v; want %+v (the relative http asset must be dropped)", hymn.Assets, wantAssets)
+	}
+	if !reflect.DeepEqual(hymn.AssetHosts, []string{assetHost}) {
+		t.Fatalf("asset hosts = %q; want [%s]", hymn.AssetHosts, assetHost)
+	}
 }

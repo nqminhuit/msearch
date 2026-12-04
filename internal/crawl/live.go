@@ -63,6 +63,8 @@ type LiveSource struct {
 	Rules            sources.LinkRules
 	Content, Exclude []config.Selector
 	Title            []config.SelectorPath
+	Assets           []config.AssetRule
+	AssetHosts       []string
 }
 
 type LiveConfig struct {
@@ -126,6 +128,7 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 	for _, src := range cfg.Sources {
 		err := store.UpsertSource(ctx, state.Source{
 			ID: src.ID, Origin: src.Origin, LyricMode: src.LyricMode, Enabled: true, ConfigHash: src.ConfigHash,
+			AssetHosts: src.AssetHosts,
 		})
 		if err != nil {
 			return LiveSummary{}, err
@@ -172,6 +175,26 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 // extractionVersion identifies the extractor and the selectors that shape its
 // output, so a selector change forces re-extraction instead of a 304.
 func extractionVersion(content, exclude []config.Selector, title []config.SelectorPath) string {
+	return versionHash(textVersionInput(content, exclude, title))
+}
+
+// sourceVersion extends extractionVersion with the asset rules and hosts, only when rules exist.
+func sourceVersion(src LiveSource) string {
+	if len(src.Assets) == 0 {
+		return extractionVersion(src.Content, src.Exclude, src.Title)
+	}
+	in := textVersionInput(src.Content, src.Exclude, src.Title)
+	for _, a := range src.Assets {
+		within := make([]string, len(a.Within))
+		for i, w := range a.Within {
+			within[i] = w.String()
+		}
+		in += fmt.Sprint("|asset|", a.Type, "|", a.Tag, "|", strings.Join(within, ","), "|", a.URL.String(), "|", a.Drive)
+	}
+	return versionHash(in + "|hosts|" + strings.Join(src.AssetHosts, ","))
+}
+
+func textVersionInput(content, exclude []config.Selector, title []config.SelectorPath) string {
 	in := fmt.Sprint(content, "|", exclude)
 	if len(title) > 0 {
 		rules := make([]string, len(title))
@@ -180,6 +203,10 @@ func extractionVersion(content, exclude []config.Selector, title []config.Select
 		}
 		in += "|" + strings.Join(rules, ",")
 	}
+	return in
+}
+
+func versionHash(in string) string {
 	sum := sha256.Sum256([]byte(in))
 	return extract.Version + "+" + hex.EncodeToString(sum[:])[:12]
 }
@@ -221,7 +248,7 @@ func (r *liveRun) run(ctx context.Context, runID string, cfg LiveConfig, opt fet
 	fcfg := Config{UserAgent: cfg.UserAgent, MaxRequests: cfg.MaxRequests, MaxDuration: cfg.MaxDuration}
 	for _, src := range cfg.Sources {
 		fcfg.Origins = append(fcfg.Origins, Origin{URL: src.Origin, Paths: []string{"/"}})
-		r.sources = append(r.sources, &liveSource{LiveSource: src, parserVersion: extractionVersion(src.Content, src.Exclude, src.Title)})
+		r.sources = append(r.sources, &liveSource{LiveSource: src, parserVersion: sourceVersion(src)})
 	}
 	for _, s := range r.sources {
 		n, err := r.store.AdvanceOutdatedHymns(ctx, s.ID, s.parserVersion, r.now())
@@ -632,7 +659,12 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 	if err != nil {
 		return parserFailure(id, err)
 	}
-	page, err := extract.Extract(rd, s.Content, s.Exclude, s.Title)
+	base, err := url.Parse(res.URL)
+	if err != nil {
+		return parserFailure(id, err)
+	}
+	page, err := extract.ExtractAll(rd, extract.Rules{Content: s.Content, Exclude: s.Exclude, Title: s.Title,
+		Assets: s.Assets, AssetHosts: s.AssetHosts, Base: base})
 	if err != nil {
 		return parserFailure(id, err)
 	}
@@ -649,7 +681,7 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 		out.ETag, out.LastModified = res.Validators.ETag, res.Validators.LastModified
 	}
 	err = r.store.SaveHymnFetch(ctx, state.Hymn{SourceID: s.ID, URL: res.URL, Title: page.Title, Lyrics: page.Text,
-		ParserVersion: s.parserVersion}, out)
+		Assets: page.Assets, ParserVersion: s.parserVersion}, out)
 	if err != nil {
 		return err
 	}

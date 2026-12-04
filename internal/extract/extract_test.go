@@ -2,9 +2,12 @@ package extract_test
 
 import (
 	"errors"
+	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -12,6 +15,7 @@ import (
 
 	"msearch/internal/config"
 	"msearch/internal/extract"
+	"msearch/internal/state"
 )
 
 const (
@@ -389,4 +393,217 @@ func TestVersion(t *testing.T) {
 	if extract.Version != "generic-v1" {
 		t.Fatalf("Version = %q; want %q", extract.Version, "generic-v1")
 	}
+}
+
+const (
+	truongcaBase = "https://truongca.com/nhac/123-bai-mau"
+	dieucaBase   = "https://www.dieuca.net/2026/01/bai-mau.html"
+	driveHost    = "https://drive.google.com"
+)
+
+type wantAsset struct{ URL, Type, Label string }
+
+// truongcaPage places reserve links, sheet images and sidebar images in the markup of the truongca source.
+func truongcaPage(reserve, sheet, side string) string {
+	return `<html><head><title>t</title><link rel="image_src" href="/images/sheet/thumb/123-bai-mau/123-bai-mau-0.jpg"></head>` +
+		`<body><div class="mb-3"><h1><strong>Bài Mẫu</strong></h1><p class="reserve-description">` + reserve + `</p>` +
+		`<div id="sheet">` + sheet + `</div><p>Lời ca</p></div><div class="col-md-4">` + side + `</div></body></html>`
+}
+
+// dieucaPage wraps body in the post content and aside outside it.
+func dieucaPage(body, aside string) string {
+	return `<html><head><title>t</title></head><body><aside>` + aside + `</aside><div class="post-body">` + body + `</div></body></html>`
+}
+
+// sourceRules loads the real config and returns the extract rules of the source with id.
+func sourceRules(t *testing.T, id, base string) extract.Rules {
+	t.Helper()
+	file, err := os.Open("../../config/sources.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	cfg, err := config.Load(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, src := range cfg.Sources {
+		if src.ID == id {
+			u, err := url.Parse(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return extract.Rules{Content: src.Content, Exclude: src.Exclude, Title: src.Title,
+				Assets: src.Assets, AssetHosts: src.AssetHosts, Base: u}
+		}
+	}
+	t.Fatalf("source %q not in config", id)
+	return extract.Rules{}
+}
+
+func extractAssets(t *testing.T, html string, rules extract.Rules) []state.Asset {
+	t.Helper()
+	page, err := extract.ExtractAll(strings.NewReader(html), rules)
+	if err != nil {
+		t.Fatalf("ExtractAll() error = %v", err)
+	}
+	return page.Assets
+}
+
+func checkAssets(t *testing.T, got []state.Asset, want []wantAsset) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("assets = %d %+v; want %d %+v", len(got), got, len(want), want)
+	}
+	for i, a := range got {
+		if w := want[i]; a.URL != w.URL || a.Type != w.Type || a.Label != w.Label {
+			t.Errorf("asset %d = {%q %q %q}; want %+v", i, a.URL, a.Type, a.Label, w)
+		}
+	}
+}
+
+func TestExtractTruongcaAssets(t *testing.T) {
+	page := truongcaPage(
+		`<a href="https://truongca.com/images/sheet/pdf/b/bai-mau-tac-gia-truongca.com.pdf">Tải PDF</a>`,
+		`<img src="/images/sheet/nhac/123-bai-mau/123-bai-mau-0.jpg" alt="Trang 1">`+
+			`<img src="/images/sheet/nhac/123-bai-mau/123-bai-mau-1.jpg" alt="Trang 2">`+
+			`<img src="/images/sheet/art/123-bai-mau/123-bai-mau-0.jpg" alt="Art">`+
+			`<a href="https://pdf.mirror.example/download/123.pdf">Mirror</a>`,
+		`<img src="/images/sheet/thumb-small/123-bai-mau/123-bai-mau-0.jpg" alt="Small">`)
+	checkAssets(t, extractAssets(t, page, sourceRules(t, "truongca", truongcaBase)), []wantAsset{
+		{"https://truongca.com/images/sheet/pdf/b/bai-mau-tac-gia-truongca.com.pdf", "pdf", "Tải PDF"},
+		{"https://truongca.com/images/sheet/nhac/123-bai-mau/123-bai-mau-0.jpg", "image", "Trang 1"},
+		{"https://truongca.com/images/sheet/nhac/123-bai-mau/123-bai-mau-1.jpg", "image", "Trang 2"},
+	})
+}
+
+func TestExtractDriveLinkAndIframeCollapseToOneAsset(t *testing.T) {
+	page := dieucaPage(
+		`<p><a href="https://drive.google.com/file/d/AbC_123-xyz/view?usp=drive_link">Bài Mẫu</a></p>`+
+			`<div class="plugin-box"><iframe src="https://drive.google.com/file/d/Midi999/preview"></iframe></div>`+
+			`<div class="pdf-container"><iframe src="https://drive.google.com/file/d/AbC_123-xyz/preview"></iframe></div>`,
+		`<a href="https://drive.google.com/file/d/Side777/view">Bên</a>`)
+	checkAssets(t, extractAssets(t, page, sourceRules(t, "dieuca", dieucaBase)), []wantAsset{
+		{"https://drive.google.com/uc?export=download&id=AbC_123-xyz", "pdf", "Bài Mẫu"},
+	})
+}
+
+func TestExtractDriveLegacyIframeAddsNothing(t *testing.T) {
+	page := dieucaPage(
+		`<a href="https://drive.google.com/file/d/Old2020/view">Tải về</a>`+
+			`<iframe src="https://drive.google.com/file/d/Old2020/preview" width="960" height="2000"></iframe>`, "")
+	checkAssets(t, extractAssets(t, page, sourceRules(t, "dieuca", dieucaBase)), []wantAsset{
+		{"https://drive.google.com/uc?export=download&id=Old2020", "pdf", "Tải về"},
+	})
+}
+
+func TestExtractAssetsCappedAtEight(t *testing.T) {
+	var sheet strings.Builder
+	for i := range 10 {
+		fmt.Fprintf(&sheet, `<img src="/images/sheet/nhac/123-bai-mau/123-bai-mau-%d.jpg" alt="Trang %d">`, i, i)
+	}
+	got := extractAssets(t, truongcaPage("", sheet.String(), ""), sourceRules(t, "truongca", truongcaBase))
+	want := make([]wantAsset, 8)
+	for i := range want {
+		want[i] = wantAsset{fmt.Sprintf("https://truongca.com/images/sheet/nhac/123-bai-mau/123-bai-mau-%d.jpg", i), "image", fmt.Sprintf("Trang %d", i)}
+	}
+	checkAssets(t, got, want)
+}
+
+func TestExtractAssetsDedupeAndNormalize(t *testing.T) {
+	truongca := sourceRules(t, "truongca", truongcaBase)
+	mirror := extract.Rules{Content: truongca.Content, Exclude: truongca.Exclude, Base: truongca.Base,
+		Assets: []config.AssetRule{{Type: "pdf", Tag: "a", Within: paths(t, "#sheet"), URL: regexp.MustCompile(`\.pdf$`)}}}
+	mirrorHosts := mirror
+	mirrorHosts.AssetHosts = []string{"https://pdf.mirror.example"}
+	const img0 = `/images/sheet/nhac/123-bai-mau/123-bai-mau-0.jpg`
+	cases := []struct {
+		name  string
+		sheet string
+		rules extract.Rules
+		want  []wantAsset
+	}{
+		{"same image twice", `<img src="` + img0 + `" alt="Trang 1"><img src="` + img0 + `" alt="Trang 1">`, truongca,
+			[]wantAsset{{"https://truongca.com" + img0, "image", "Trang 1"}}},
+		{"fragment dropped", `<img src="` + img0 + `#p2" alt="Trang 1">`, truongca,
+			[]wantAsset{{"https://truongca.com" + img0, "image", "Trang 1"}}},
+		{"http link dropped", `<img src="http://truongca.com` + img0 + `" alt="Trang 1">`, truongca, nil},
+		{"host not allowlisted dropped", `<a href="https://pdf.mirror.example/download/123.pdf">Mirror</a>`, mirror, nil},
+		{"allowlisted host kept", `<a href="https://pdf.mirror.example/download/123.pdf">Mirror</a>`, mirrorHosts,
+			[]wantAsset{{"https://pdf.mirror.example/download/123.pdf", "pdf", "Mirror"}}},
+		{"empty src and href ignored", `<img src="" alt="Trang 1"><img alt="Trang 2"><a href="  ">Blank</a>`, truongca, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkAssets(t, extractAssets(t, truongcaPage("", tc.sheet, ""), tc.rules), tc.want)
+		})
+	}
+}
+
+func TestExtractDriveRuleSkipsUnparseableID(t *testing.T) {
+	rules := extract.Rules{Content: nil, Base: mustURL(t, dieucaBase), AssetHosts: []string{config.DriveOrigin},
+		Assets: []config.AssetRule{{Type: "pdf", Tag: "a", URL: regexp.MustCompile(`^https://drive\.google\.com/`), Drive: true}}}
+	page := dieucaPage(
+		`<a href="https://drive.google.com/file/d/!!!/view">Hỏng</a>`+
+			`<a href="https://drive.google.com/open?id=Abc">Mở</a>`+
+			`<a href="https://drive.google.com/file/d/Good123/view">Tốt</a>`, "")
+	checkAssets(t, extractAssets(t, page, rules), []wantAsset{
+		{"https://drive.google.com/uc?export=download&id=Good123", "pdf", "Tốt"},
+	})
+}
+
+func TestExtractFirstMatchingRuleWins(t *testing.T) {
+	image := config.AssetRule{Type: "image", Tag: "img", URL: regexp.MustCompile(`\.jpg$`)}
+	pdf := config.AssetRule{Type: "pdf", Tag: "img", URL: regexp.MustCompile(`\.jpg$`)}
+	const src = `/images/sheet/nhac/123-bai-mau/123-bai-mau-0.jpg`
+	page := truongcaPage("", `<img src="`+src+`" alt="Trang 1">`, "")
+	want := "https://truongca.com" + src
+	for _, tc := range []struct {
+		name  string
+		rules []config.AssetRule
+		typ   string
+	}{
+		{"image first", []config.AssetRule{image, pdf}, "image"},
+		{"pdf first", []config.AssetRule{pdf, image}, "pdf"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := extract.Rules{Base: mustURL(t, truongcaBase), Assets: tc.rules}
+			checkAssets(t, extractAssets(t, page, rules), []wantAsset{{want, tc.typ, "Trang 1"}})
+		})
+	}
+}
+
+func TestExtractAssetLabelTruncatedToRunes(t *testing.T) {
+	label := strings.Repeat("Bài ca mẫu ", 40)
+	label = strings.TrimSpace(label)
+	page := truongcaPage(`<a href="https://truongca.com/images/sheet/pdf/b/long.pdf">`+label+`</a>`, "", "")
+	got := extractAssets(t, page, sourceRules(t, "truongca", truongcaBase))
+	if len(got) != 1 {
+		t.Fatalf("assets = %d; want 1", len(got))
+	}
+	want := string([]rune(label)[:200])
+	if got[0].Label != want || utf8.RuneCountInString(got[0].Label) != 200 || !utf8.ValidString(got[0].Label) {
+		t.Fatalf("label = %q (%d runes); want first 200 runes", got[0].Label, utf8.RuneCountInString(got[0].Label))
+	}
+}
+
+func TestExtractWrapperReturnsNoAssets(t *testing.T) {
+	page := truongcaPage(`<a href="https://truongca.com/images/sheet/pdf/b/x.pdf">Tải PDF</a>`,
+		`<img src="/images/sheet/nhac/123-bai-mau/123-bai-mau-0.jpg" alt="Trang 1">`, "")
+	got, err := extract.Extract(strings.NewReader(page), sels(t, ".mb-3"), sels(t, ".col-md-4"), paths(t, titleRule))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Assets) != 0 {
+		t.Fatalf("Extract assets = %+v; want none", got.Assets)
+	}
+}
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }

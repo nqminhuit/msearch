@@ -613,3 +613,112 @@ func TestSourceJSONOmitsTitleWhenUnset(t *testing.T) {
 		t.Fatalf("JSON = %s; want no title key when no title rules are set", data)
 	}
 }
+
+const (
+	assetPDFAnchor  = `{"type":"pdf","tag":"a","within":[".reserve-description"],"url":"^https://text\\.example/files/[^?#]+\\.pdf$"}`
+	assetImage      = `{"type":"image","tag":"img","within":["#sheet"],"url":"^https://text\\.example/images/[0-9]+-[a-z0-9-]+\\.jpg$"}`
+	assetDrivePDF   = `{"type":"pdf","tag":"a","within":[".post-body"],"url":"^https://drive\\.google\\.com/file/d/[A-Za-z0-9_-]+/view","drive":true}`
+	assetDriveFrame = `{"type":"pdf","tag":"iframe","within":[".post-body .pdf-container"],"url":"^https://drive\\.google\\.com/file/d/[A-Za-z0-9_-]+/preview","drive":true}`
+	driveHost       = `"https://drive.google.com"`
+)
+
+// assetsJSON returns an "assets" member holding the given rules.
+func assetsJSON(rules ...string) string {
+	return `"assets":[` + strings.Join(rules, ",") + `]`
+}
+
+// repeated returns n copies of s.
+func repeated(s string, n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = s
+	}
+	return out
+}
+
+// textSource returns a text-mode web source at origin, with extra members added after exclude.
+func textSource(t *testing.T, id, origin, extra string) string {
+	return editWeb(t,
+		`"id":"dieuca"`, `"id":"`+id+`"`,
+		`"origin":"https://dieuca.net"`, `"origin":"`+origin+`"`,
+		`"lyric_mode":"metadata-only"`, `"lyric_mode":"text"`,
+		wSeeds, `"seeds":["`+origin+`/"]`,
+		wExclude, wExclude+","+extra)
+}
+
+func TestLoadWebSourceAssetRulesWithoutHosts(t *testing.T) {
+	input := textSource(t, "text-src", "https://text.example", assetsJSON(assetPDFAnchor, assetImage))
+	cfg, err := config.Load(strings.NewReader(withSources(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := cfg.Sources[0]
+	if len(src.AssetHosts) != 0 || len(src.Assets) != 2 {
+		t.Fatalf("assets = %+v, hosts = %v; want two rules and no hosts", src.Assets, src.AssetHosts)
+	}
+	pdf, img := src.Assets[0], src.Assets[1]
+	if pdf.Type != config.AssetTypePDF || pdf.Tag != "a" || pdf.Drive || len(pdf.Within) != 1 || pdf.Within[0].String() != ".reserve-description" {
+		t.Fatalf("pdf rule = %+v", pdf)
+	}
+	if !pdf.URL.MatchString("https://text.example/files/a-b.pdf") || pdf.URL.MatchString("https://text.example/files/a.pdf?x=1") {
+		t.Fatalf("pdf url pattern = %q", pdf.URL)
+	}
+	if img.Type != config.AssetTypeImage || img.Tag != "img" || img.Drive || len(img.Within) != 1 || img.Within[0].String() != "#sheet" {
+		t.Fatalf("image rule = %+v", img)
+	}
+	if !img.URL.MatchString("https://text.example/images/12-abc-3.jpg") {
+		t.Fatalf("image url pattern = %q", img.URL)
+	}
+}
+
+func TestLoadWebSourceDriveRulesWithHost(t *testing.T) {
+	input := textSource(t, "text-src", "https://text.example",
+		assetsJSON(assetDrivePDF, assetDriveFrame)+`,"asset_hosts":[`+driveHost+`]`)
+	cfg, err := config.Load(strings.NewReader(withSources(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := cfg.Sources[0]
+	if len(src.Assets) != 2 || !src.Assets[0].Drive || !src.Assets[1].Drive {
+		t.Fatalf("assets = %+v; want two drive rules", src.Assets)
+	}
+	if src.Assets[1].Tag != "iframe" || src.Assets[1].Within[0].String() != ".post-body .pdf-container" {
+		t.Fatalf("iframe rule = %+v", src.Assets[1])
+	}
+	if want := []string{"https://drive.google.com"}; !reflect.DeepEqual(src.AssetHosts, want) {
+		t.Fatalf("asset hosts = %q; want %q", src.AssetHosts, want)
+	}
+}
+
+func TestLoadRejectsInvalidAssets(t *testing.T) {
+	hosts := func(h ...string) string { return `"asset_hosts":[` + strings.Join(h, ",") + `]` }
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"nine rules", textSource(t, "text-src", "https://text.example", assetsJSON(repeated(assetPDFAnchor, config.MaxAssetRules+1)...))},
+		{"type audio", textSource(t, "text-src", "https://text.example", assetsJSON(strings.Replace(assetPDFAnchor, `"pdf"`, `"audio"`, 1)))},
+		{"tag div", textSource(t, "text-src", "https://text.example", assetsJSON(strings.Replace(assetPDFAnchor, `"tag":"a"`, `"tag":"div"`, 1)))},
+		{"missing url", textSource(t, "text-src", "https://text.example", assetsJSON(`{"type":"pdf","tag":"a"}`))},
+		{"invalid url regexp", textSource(t, "text-src", "https://text.example", assetsJSON(strings.Replace(assetPDFAnchor, `"url":"^https://text\\.example/files/[^?#]+\\.pdf$"`, `"url":"("`, 1)))},
+		{"drive with image type", textSource(t, "text-src", "https://text.example",
+			assetsJSON(`{"type":"image","tag":"a","url":"^https://drive\\.google\\.com/.*","drive":true}`)+","+hosts(driveHost))},
+		{"drive without drive host", textSource(t, "text-src", "https://text.example", assetsJSON(assetDrivePDF))},
+		{"asset host http", textSource(t, "text-src", "https://text.example", hosts(`"http://drive.google.com"`))},
+		{"asset host with path", textSource(t, "text-src", "https://text.example", hosts(`"https://drive.google.com/x"`))},
+		{"asset host uppercase", textSource(t, "text-src", "https://text.example", hosts(`"https://Drive.google.com"`))},
+		{"asset host duplicate", textSource(t, "text-src", "https://text.example", hosts(driveHost, driveHost))},
+		{"asset host equals origin", textSource(t, "text-src", "https://text.example", hosts(`"https://text.example"`))},
+		{"too many asset hosts", textSource(t, "text-src", "https://text.example", hosts(numbered(`"https://h%d.example"`, config.MaxAssetHosts+1)))},
+		{"assets on synthetic source", `{"id":"synthetic","origin":"https://synthetic.invalid","lyric_mode":"synthetic",` + assetsJSON(assetPDFAnchor) + `}`},
+		{"assets on metadata-only source", editWeb(t, wExclude, wExclude+","+assetsJSON(assetPDFAnchor))},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Load(strings.NewReader(withSources(tc.input)))
+			if err == nil || cfg.Sources != nil {
+				t.Fatalf("Load = %+v, %v; want zero config and error", cfg, err)
+			}
+		})
+	}
+}

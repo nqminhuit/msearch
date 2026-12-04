@@ -21,7 +21,7 @@ func fixtureHymn() Hymn {
 		Categories: []string{"Mùa Vọng", "Thiếu nhi"},
 		Assets: []Asset{
 			{URL: "https://offline.invalid/score.pdf#page=2", Type: "pdf", Label: "Bản nhạc"},
-			{URL: "https://files.offline.invalid/song.mp3", Type: "audio"},
+			{URL: "https://offline.invalid/song.mp3", Type: "audio"},
 		},
 		Language: "vi", ParserVersion: "test-v1",
 	}
@@ -324,4 +324,60 @@ func TestTextModeKeepsLyricsAndAssets(t *testing.T) {
 	if row.LyricMode != config.LyricModeText || row.Origin != src.Origin || !reflect.DeepEqual(row.Hymn, h) {
 		t.Fatalf("text-mode round trip returned %+v", row)
 	}
+}
+
+const driveAssetHost = "https://drive.google.com"
+
+// assetTextHymn returns a text-mode hymn on src with the given assets.
+func assetTextHymn(src Source, url string, assets ...Asset) Hymn {
+	return Hymn{SourceID: src.ID, URL: url, Title: "Bản Có Tệp", OpeningLine: "Gió qua hiên nhỏ",
+		Lyrics: "Gió qua hiên nhỏ\nRừng xanh gọi về", Language: "vi", ParserVersion: "test-v1", Assets: assets}
+}
+
+func TestSourceAssetHostsRoundTrip(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	src := Source{ID: "text-src", Origin: "https://text.example", Enabled: true, ConfigHash: "text-config",
+		LyricMode: config.LyricModeText, AssetHosts: []string{driveAssetHost, "https://files.text.example:8443"}}
+	addSource(t, s, src)
+	h := assetTextHymn(src, src.Origin+"/hymns/hosts", Asset{URL: driveAssetHost + "/uc?export=download&id=X", Type: "pdf", Label: "PDF"})
+	if err := s.UpsertHymn(t.Context(), h); err != nil {
+		t.Fatal(err)
+	}
+	if row := oneHymn(t, s); !reflect.DeepEqual(row.AssetHosts, src.AssetHosts) {
+		t.Fatalf("asset hosts = %q; want %q", row.AssetHosts, src.AssetHosts)
+	}
+}
+
+func TestUpsertSourceRejectsInvalidAssetHost(t *testing.T) {
+	for _, host := range []string{"http://x.example", "https://x.example/path", "https://X.example"} {
+		t.Run(host, func(t *testing.T) {
+			s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+			src := Source{ID: "text-src", Origin: "https://text.example", Enabled: true, ConfigHash: "text-config",
+				LyricMode: config.LyricModeText, AssetHosts: []string{host}}
+			if err := s.UpsertSource(t.Context(), src); err == nil {
+				t.Fatalf("UpsertSource accepted asset host %q", host)
+			}
+		})
+	}
+}
+
+func TestUpsertHymnChecksAssetHostAllowlist(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	src := Source{ID: "text-src", Origin: "https://text.example", Enabled: true, ConfigHash: "text-config",
+		LyricMode: config.LyricModeText, AssetHosts: []string{driveAssetHost}}
+	addSource(t, s, src)
+	accepted := assetTextHymn(src, src.Origin+"/hymns/ok", Asset{URL: driveAssetHost + "/uc?export=download&id=X", Type: "pdf", Label: "PDF"})
+	if err := s.UpsertHymn(t.Context(), accepted); err != nil {
+		t.Fatalf("allowlisted asset rejected: %v", err)
+	}
+	before := oneHymn(t, s)
+
+	rejected := assetTextHymn(src, src.Origin+"/hymns/rejected", Asset{URL: "https://evil.example/x.pdf", Type: "pdf", Label: "Bad"})
+	if err := s.UpsertHymn(t.Context(), rejected); err == nil {
+		t.Fatal("asset on a host outside the allowlist accepted")
+	}
+	if n := integer(t, s.db, `SELECT count(*) FROM urls WHERE url = 'https://text.example/hymns/rejected'`); n != 0 {
+		t.Fatalf("rejected hymn left %d URL rows; want the transaction rolled back", n)
+	}
+	assertHymnEqual(t, oneHymn(t, s), before)
 }
