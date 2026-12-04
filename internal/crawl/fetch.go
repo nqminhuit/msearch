@@ -173,7 +173,7 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 	if minSpacing < MinSpacingFloor {
 		return nil, errors.New("crawl: min spacing below 1s")
 	}
-	maxJitter := minSpacing * 3 / 5
+	maxJitter := minSpacing / 5 * 3
 	if _, err := robots.Parse(nil, product); err != nil || store == nil || strings.TrimSpace(runID) == "" ||
 		len(cfg.UserAgent) > 512 || len(cfg.Origins) == 0 || strings.TrimSpace(cfg.UserAgent) != cfg.UserAgent {
 		return nil, errors.New("crawl: invalid run, user agent, or empty scope")
