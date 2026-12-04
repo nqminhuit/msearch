@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -1870,5 +1871,37 @@ func TestSourceVersionTracksAssetRulesAndHosts(t *testing.T) {
 			}
 		}
 		seen[tc.name] = v
+	}
+}
+
+func TestLiveStoresOnlyHTTPSAllowlistedAssets(t *testing.T) {
+	const assetHost = "https://sheets.example"
+	page := `<!doctype html><html><head><title>Mẫu</title></head><body><h1>Bài Mẫu</h1><div>` +
+		`<p>Lời ca</p>` +
+		`<img src="` + assetHost + `/p/1-0.jpg" alt="Trang 1">` +
+		`<img src="/p/2-0.jpg" alt="Trang 2">` +
+		`</div></body></html>`
+	w := &wire{}
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(200, textHTML, page),
+		})
+	})
+	src := fixtureSource(base, hymnPrefix+"1")
+	src.AssetHosts = []string{assetHost}
+	src.Assets = []config.AssetRule{{Type: config.AssetTypeImage, Tag: "img", URL: regexp.MustCompile(`^https://sheets\.example/p/`)}}
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	mustRun(t, s, liveConfig(src), opt)
+
+	hymn, ok := activeHymns(t, s)[base+hymnPrefix+"1"]
+	if !ok {
+		t.Fatal("hymn not stored")
+	}
+	wantAssets := []state.Asset{{URL: assetHost + "/p/1-0.jpg", Label: "Trang 1", Type: config.AssetTypeImage}}
+	if !reflect.DeepEqual(hymn.Assets, wantAssets) {
+		t.Fatalf("assets = %+v; want %+v (the relative http asset must be dropped)", hymn.Assets, wantAssets)
+	}
+	if !reflect.DeepEqual(hymn.AssetHosts, []string{assetHost}) {
+		t.Fatalf("asset hosts = %q; want [%s]", hymn.AssetHosts, assetHost)
 	}
 }
