@@ -22,16 +22,16 @@ permissions:
   contents: write
   actions: write
 
-concurrency:
-  group: msearch-crawl
-  cancel-in-progress: false
-
 jobs:
   crawl:
     # The schedule stays off until the owner sets the repository variable CRAWL_SCHEDULE=on.
     if: github.ref == 'refs/heads/master' && (github.event_name == 'workflow_dispatch' || vars.CRAWL_SCHEDULE == 'on')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    # Job level, so a schedule run whose job is skipped never joins the group and replaces a queued link.
+    concurrency:
+      group: msearch-crawl
+      cancel-in-progress: false
     env:
       GOTOOLCHAIN: local
       GOFLAGS: -mod=readonly
@@ -98,13 +98,21 @@ jobs:
           gh workflow run crawl.yml --ref master \
             -f chain="$((CHAIN + 1))" -f max_duration="$MAX_DURATION" -f allow_empty_state=false
       - name: Publish index
-        if: success() && steps.crawl.outputs.action == 'publish'
+        if: success() && steps.crawl.outputs.index != '' && steps.save.outcome == 'success'
+        timeout-minutes: 15
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          INDEX_KIND: ${{ steps.crawl.outputs.index }}
         run: .github/scripts/publish-index.sh
+      - name: Chain limit notice
+        if: success() && steps.crawl.outputs.action == 'limit'
+        run: |
+          msg="Chain limit reached after link $CHAIN. The crawl state is saved in the cache and a partial index was published. Continue with 'gh workflow run crawl.yml' for a new chain now, or 'gh variable set CRAWL_SCHEDULE --body on' so the 6-hourly schedule continues it."
+          echo "::notice::$msg"
+          echo "$msg" >>"$GITHUB_STEP_SUMMARY"
       - name: Stop
         if: success() && steps.crawl.outputs.action == 'stop'
         env:

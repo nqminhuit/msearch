@@ -150,7 +150,9 @@ The summary line "crawl finished" reports fetched, saved, fallbacks (content sel
 
 ## GitHub Actions crawl
 
-The `Crawl` workflow (`.github/workflows/crawl.yml`) crawls in chained jobs of up to 5.5 h (the job limit is 6 h). The crawl state lives in the Actions cache: each job restores it, resumes, saves it and re-dispatches itself until the crawl is done. It then builds the index and uploads `search.sqlite` and `search.sqlite.sha256` to the rolling `index-latest` release. After that it runs every 6 h (discovery is due 24 h after its last fetch, so a daily cron could land just before and skip a day); an unchanged index is not re-uploaded. Only one run goes at a time.
+The `Crawl` workflow (`.github/workflows/crawl.yml`) crawls in chained jobs of up to 5.5 h (the job limit is 6 h). The crawl state lives in the Actions cache: each job restores it, resumes, saves it and re-dispatches itself until the crawl is done. Each link that ends on its time or request limit, and the link that hits the chain limit, builds the index from the saved state and uploads `search.sqlite` and `search.sqlite.sha256` to the rolling `index-latest` release; the final `done` run uploads the complete index. An index whose ContentID is unchanged is not re-uploaded. After the chain, the workflow runs every 6 h (discovery is due 24 h after its last fetch, so a daily cron could land just before and skip a day). Only one run goes at a time.
+
+The release notes start with "Partial index" or "Complete index" and carry `index=partial|complete` and `pages=N`. "Partial" means the crawl pass had not finished when the index was built; a refresh run that hits its time limit also publishes a partial index, which can still contain everything from earlier passes. Read the marker with `gh release view index-latest -R nqminhuit/msearch`.
 
 Start with `gh workflow run crawl.yml -f allow_empty_state=true` for the first crawl, then `gh variable set CRAWL_SCHEDULE --body on` to enable the schedule (`gh variable delete CRAWL_SCHEDULE` disables it; the schedule is off until the variable is set). For a manual refresh, run `gh workflow run crawl.yml`.
 
@@ -158,7 +160,7 @@ Caveats:
 
 - A run fails rather than recrawl from scratch when the state cache is missing (caches unused for 7 days are evicted). Rerun with `allow_empty_state=true` to start over; a full crawl takes most of a day.
 - GitHub disables schedules in public repositories after 60 days without repository activity. Re-enable it with `gh workflow enable crawl.yml` within 7 days, before the state cache is evicted.
-- A chain stops after 8 links or after a run with no progress. `sources-stopped` and errors fail the run, and the next scheduled run retries.
+- A chain stops after 8 links. That stop ends green with a notice, after publishing a partial index; continue with `gh workflow run crawl.yml` or by turning the schedule on. A run with no progress, `sources-stopped` and errors still fail the run, and the next scheduled run retries.
 - Workflows in pull requests can read this public repository's caches, so treat the crawl state as public too.
 
 Download and serve the published index into a new directory, so a live file is never overwritten:
