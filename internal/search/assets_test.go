@@ -64,7 +64,7 @@ func buildIndex(t *testing.T, src config.Source, hymns ...state.Hymn) (string, e
 	}
 	for _, h := range hymns {
 		if err := store.UpsertHymn(t.Context(), h); err != nil {
-			t.Fatal(err)
+			return "", err
 		}
 	}
 	_, err = index.Build(t.Context(), statePath, indexPath)
@@ -266,7 +266,73 @@ func TestPageModeKeepsPDFToken(t *testing.T) {
 func TestAssetModeRejectsCrossOriginAsset(t *testing.T) {
 	src := syntheticSource(t)
 	bad := hymnAt(src, "bad", sharedWord+" hostile", state.Asset{URL: "https://evil.example/x.pdf", Label: "x", Type: "pdf"})
-	if _, err := buildIndex(t, src, bad); err == nil || !strings.Contains(err.Error(), "invalid asset URL") {
-		t.Fatalf("index.Build error = %v, want invalid asset URL", err)
+	// The state store rejects the cross-origin asset on write, before index.Build runs.
+	if _, err := buildIndex(t, src, bad); err == nil || !strings.Contains(err.Error(), "not on the source origin") {
+		t.Fatalf("buildIndex error = %v, want the asset rejected as off-origin", err)
+	}
+}
+
+const (
+	driveSourceID = "drive-text-src"
+	driveOrigin   = "https://text.example"
+	driveHost     = "https://drive.google.com"
+	driveWord     = "vaelondre"
+)
+
+// openTextIndex is openIndex for a text-mode source with allowlisted asset hosts.
+func openTextIndex(t *testing.T, src config.Source, hosts []string, hymns ...state.Hymn) *search.Index {
+	t.Helper()
+	dir := t.TempDir()
+	statePath, indexPath := filepath.Join(dir, "state.sqlite"), filepath.Join(dir, "search.sqlite")
+	store, err := state.Open(t.Context(), statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.UpsertSource(t.Context(), state.Source{ID: src.ID, Origin: src.Origin, Enabled: true, ConfigHash: "asset-test",
+		LyricMode: config.LyricModeText, AssetHosts: hosts}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hymns {
+		if err := store.UpsertHymn(t.Context(), h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := index.Build(t.Context(), statePath, indexPath); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := search.Open(t.Context(), indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+	return reader
+}
+
+func TestAssetModeAllowsAllowlistedDriveHost(t *testing.T) {
+	src := config.Source{ID: driveSourceID, Origin: driveOrigin}
+	driveURL := driveHost + "/uc?export=download&id=Dv7Qz1"
+	imageURL := driveOrigin + "/sheets/x.jpg"
+	hymn := state.Hymn{SourceID: src.ID, URL: driveOrigin + "/hymns/drive-song", Title: driveWord + " bản Drive", ParserVersion: "asset-test",
+		Assets: []state.Asset{{URL: driveURL, Label: "Bản Drive", Type: "pdf"}, {URL: imageURL, Label: "Ảnh", Type: "image"}}}
+	reader := openTextIndex(t, src, []string{driveHost}, hymn)
+
+	pdfs := rowsOf(search1(t, reader, search.Query{Text: driveWord, Assets: search.AssetPDF}))
+	if len(pdfs) != 1 || pdfs[0].URL != driveURL {
+		t.Fatalf("PDF rows = %v, want only %s", pdfs, driveURL)
+	}
+	images := rowsOf(search1(t, reader, search.Query{Text: driveWord, Assets: search.AssetImage}))
+	if len(images) != 1 || images[0].URL != imageURL {
+		t.Fatalf("image rows = %v, want only %s", images, imageURL)
+	}
+	both := rowsOf(search1(t, reader, search.Query{Text: driveWord, Assets: search.AssetImage | search.AssetPDF}))
+	want := []string{driveURL, imageURL}
+	if len(both) != len(want) {
+		t.Fatalf("union rows = %v, want %v", both, want)
+	}
+	for i := range want {
+		if both[i].URL != want[i] {
+			t.Fatalf("union row %d = %s, want %s", i, both[i].URL, want[i])
+		}
 	}
 }

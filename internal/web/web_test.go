@@ -1003,6 +1003,63 @@ func TestSheetAgentCollectsEverySheetFile(t *testing.T) {
 	}
 }
 
+// textDriveHandler serves a text-mode source whose hymn has a Drive PDF and a same-origin image.
+func textDriveHandler(t *testing.T) http.Handler {
+	t.Helper()
+	src := config.Source{ID: "drive-text-src", Origin: "https://text.example"}
+	hymn := state.Hymn{SourceID: src.ID, URL: src.Origin + "/hymns/drive-song", Title: "Marnelith bản Drive", ParserVersion: "web-test",
+		Assets: []state.Asset{
+			{URL: "https://drive.google.com/uc?export=download&id=Dv7Qz1", Label: "Bản Drive", Type: "pdf"},
+			{URL: src.Origin + "/sheets/x.jpg", Label: "Ảnh", Type: "image"},
+		}}
+	dir := t.TempDir()
+	statePath, indexPath := filepath.Join(dir, "state.sqlite"), filepath.Join(dir, "search.sqlite")
+	store, err := state.Open(t.Context(), statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.UpsertSource(t.Context(), state.Source{ID: src.ID, Origin: src.Origin, Enabled: true, ConfigHash: "web-test",
+		LyricMode: config.LyricModeText, AssetHosts: []string{"https://drive.google.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertHymn(t.Context(), hymn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Build(t.Context(), statePath, indexPath); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := search.Open(t.Context(), indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+	return New(reader)
+}
+
+// The Drive PDF URL has no .pdf suffix, so collect must keep it through mentionsPDF.
+func TestSheetAgentKeepsDrivePDF(t *testing.T) {
+	h := textDriveHandler(t)
+	const driveURL = "https://drive.google.com/uc?export=download&id=Dv7Qz1"
+	images := sheetAgentResults(t, h, url.Values{"q": {"marnelith sheet nhạc"}, "categories": {"images"}, "format": {"json"}, "language": {"vi"}, "pageno": {"1"}})
+	general := sheetAgentResults(t, h, url.Values{"q": {"marnelith pdf"}, "categories": {"general"}, "format": {"json"}, "language": {"vi"}, "pageno": {"1"}})
+	if len(general) != 1 || general[0].URL != driveURL {
+		t.Fatalf("general results = %+v, want only the Drive PDF", general)
+	}
+	if !strings.Contains(general[0].Content, "PDF") {
+		t.Errorf("content = %q, want PDF marker", general[0].Content)
+	}
+	var count int
+	for _, c := range collect(images, general) {
+		if c.fileURL == driveURL {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("Drive PDF collected %d times, want once", count)
+	}
+}
+
 func sheetAgentResults(t *testing.T, h http.Handler, params url.Values) []agentResult {
 	t.Helper()
 	w := httptest.NewRecorder()

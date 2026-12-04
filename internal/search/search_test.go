@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"msearch/internal/config"
 )
 
 func TestParseSnippet(t *testing.T) {
@@ -104,8 +106,6 @@ func TestImmutablePoolAppliesPragmasToEveryConnection(t *testing.T) {
 	}
 }
 
-const testAssetOrigin = "https://synthetic.invalid"
-
 func TestDropFillers(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
@@ -130,31 +130,14 @@ func TestAssetKindsTypes(t *testing.T) {
 		kind AssetKinds
 		want []string
 	}{
-		{"image", AssetImage, []string{assetTypeImage}},
-		{"pdf", AssetPDF, []string{assetTypePDF}},
-		{"both", AssetImage | AssetPDF, []string{assetTypeImage, assetTypePDF}},
+		{"image", AssetImage, []string{config.AssetTypeImage}},
+		{"pdf", AssetPDF, []string{config.AssetTypePDF}},
+		{"both", AssetImage | AssetPDF, []string{config.AssetTypeImage, config.AssetTypePDF}},
 		{"page mode", 0, nil},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := tt.kind.types(); !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("types() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestValidAssetRequiresSameOrigin(t *testing.T) {
-	for _, tt := range []struct {
-		name, url string
-		want      bool
-	}{
-		{"same origin", testAssetOrigin + "/sheets/a.pdf", true},
-		{"other origin", "https://evil.example/x.pdf", false},
-		{"http on https origin", "http://synthetic.invalid/sheets/a.pdf", false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := validAsset(Asset{URL: tt.url, Type: assetTypePDF}, testAssetOrigin); got != tt.want {
-				t.Fatalf("validAsset(%q) = %v, want %v", tt.url, got, tt.want)
 			}
 		})
 	}
