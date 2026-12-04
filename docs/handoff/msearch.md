@@ -23,6 +23,8 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T14 | Selector change (`content`/`exclude`/`title`) makes that source's stored pages due at once | merged (de5306f) | [#15](https://github.com/nqminhuit/msearch/pull/15) | – | done; check `outdated` in the next full crawl |
 | T15 | GitHub Actions crawl in chained ~5.5 h jobs, index as rolling `index-latest` release asset, refresh every 6 h | merged (0375bdd); schedule gated on repo variable `CRAWL_SCHEDULE` (not yet on); state in Actions cache only; 10 min test passed; first full chain running (run 46864280276, from 10:44 UTC) | [#16](https://github.com/nqminhuit/msearch/pull/16) | – | minh: when `index-latest` is published, verify download + sha256 per README, then `CRAWL_SCHEDULE=on` |
 | T16 | Actions: chain-limit stop ends green with a notice; each link publishes a partial index to `index-latest`; job-level concurrency so skipped cron runs never replace a queued link | merged (40553e6, merge commit) | [#17](https://github.com/nqminhuit/msearch/pull/17) | – | first live run 47290012612 passed: partial `index-latest` published (17,703 pages, 55 MB), next link 47291411433 dispatched | – | done; `CRAWL_SCHEDULE=on` set 2026-12-04, crawl continues every 6 h |
+| T17 | Live sheet assets: extract each hymn page's PDF and image sheet links into `assets` (types `pdf`, `image`), per-source asset config with an explicit asset-host allowlist, Drive links rewritten to direct download; snapshot SchemaVersion 4 carries allowed asset hosts | planned (2026-12-04) | – | – | conductor: plan with minh, then stacea → chacea |
+| T18 | `/search` for sheet-agent: `categories=images` returns one result per image asset (`img_src`), `categories=general` one per PDF asset; filler terms (`sheet`, `nhac`, `pdf`) dropped from matching | planned (2026-12-04) | – | T17 (schema, asset types) | conductor: after T17's API is fixed; may start in parallel on synthetic fixtures |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -50,10 +52,41 @@ Overlaps (soft):
 - T9 and T8 both touch `cmd/hymnserve`. T8 adds routes in `internal/web`; T9 changes only the `-listen` check and adds the Containerfile.
 - Migrations: `0004` is T10 (merged). T5a takes `0005` if it needs one; T5b takes the next free number.
 
+
+## Sheet-agent integration (T17, T18)
+
+minh chose option A on 2026-12-04: msearch returns direct sheet files (PDF and image URLs) so sheet-agent (homelab, nuc14ess session `replace-searxng-sheet-agent-with-msearch`) can use it in place of SearXNG unchanged. This reverses the v1 rule that results never link the full work: JSON results now link the sheet files themselves (still never the full lyrics as text). The HTML UI keeps its current behaviour; whether asset addresses become links there is the conductor's call with minh, and README must match.
+
+How sheet-agent calls `/search` (its `internal/webui/search.go`, `searchfetch.go`): two GETs in parallel per search and per "More results" page (pageno 1–3), `Accept: application/json`:
+- images: `q=<query> sheet nhạc&categories=images&format=json&language=vi&pageno=N`; keeps a result only if `img_src` is a direct image file URL; `url` is kept as the page link.
+- general: `q=<query> pdf&categories=general&format=json&language=vi&pageno=N`; keeps a result only if `url`'s path ends in `.pdf`, or `title`/`content` contains "pdf".
+- It reads only `results[].{url, img_src, title, content, engine}` in order, downloads up to 16 kept links per batch and checks magic bytes (JPG, PNG, WEBP, PDF). A non-200 fails that query; both failing shows an error.
+
+Gaps on master (verified 2026-12-04): only the synthetic parser fills `assets`; `index/build.go` and `search.go` reject assets not on the source origin (`snapshot.SameOriginLink`); `matchExpression` ANDs every term, so the filler words zero out most queries; `/search` ignores `categories`. The local and published index (18,238 pages, sha256 2254…fe56d) has 0 assets.
+
+Live check (one page each, 2026-12-04):
+- truongca (`/nhac/19542-tu-chon-luyen-hinh`): same-origin PDF `https://truongca.com/images/sheet/pdf/<letter>/<slug>-truongca.com.pdf` (`application/pdf`); sheet image `https://truongca.com/images/sheet/thumb/<id>-<slug>/<id>-<slug>-<N>.jpg` (check if multi-page sheets have N > 0). A mirror on `pdf.thuvienvatly.com/download/...pdf` is also linked: skip it. `thumb-small` images and `logo-sheet.png` belong to the sidebar or site chrome, not this hymn: verify they are outside `.mb-3` or excluded by `.col-md-4`.
+- dieuca (`/2026/12/thanh-vinh-97-i-xuan-thao.html`, `.post-body`): sheets are Google Drive files, as `<a href="https://drive.google.com/file/d/<id>/view?...">` and `<iframe src=".../file/d/<id>/preview">`. `https://drive.google.com/uc?export=download&id=<id>` returned `%PDF-1.4` with no confirm page. Body images seen were icons (`pdf_ikon.gif`, `Impr.png`) on `blogger.googleusercontent.com`; T17 samples more posts to see whether any carry sheet images there.
+
+T17 plan outline (conductor refines with minh):
+- Config: per source, asset rules: which elements/attributes inside `content` minus `exclude` (`a[href]`, `img[src]`, `iframe[src]`), a URL regexp per type (`pdf`, `image`), an explicit `asset_hosts` allowlist (origin is always allowed), and an optional Drive rewrite (`/file/d/<id>/(view|preview)` → `https://drive.google.com/uc?export=download&id=<id>`, type `pdf`). Dedupe, keep page order, cap per hymn (e.g. 8).
+- The asset rules go into `extractionVersion`'s hash, so every stored hymn becomes outdated and is refetched (no recrawl of discovery). About 20k pages at 5–8 s ≈ 35–45 h, ~7–8 chained Actions links; each link republishes a partial index.
+- Index: replace the same-origin asset check with origin ∪ `asset_hosts`; snapshot SchemaVersion 3 → 4 with per-source asset hosts in metadata so `hymnserve` re-validates each asset like `SourceOrigins`. A schema bump means old `search.sqlite` files get 503 from new `hymnserve`.
+- Lyrics display rule unchanged (bounded snippet only).
+
+T18 plan outline:
+- `categories` (SearXNG param, comma list; distinct from the HTML filter `category`): `images` → one result per `image` asset, `url` = hymn page, `img_src` = asset URL; `general` → one result per `pdf` asset, `url` = PDF link, `content` mentions "PDF" (Drive URLs do not end in `.pdf`); hymns without a matching asset are omitted. No `categories` → today's page results (keeps the README SearXNG `json_engine` entry working).
+- Paging is over asset rows (bm25 order, then asset order), `PageSize` 20, pageno 1–50.
+- Drop the filler tokens `sheet`, `nhac`, `pdf` (after `normalize.Text`) when other tokens remain; never send an empty match expression.
+- Keep the SearXNG JSON shape and HTML behaviour; update README (`/search` bullet, intro "never the full lyrics" line, "asset addresses are shown only as text").
+
+When both are merged and a compatible `index-latest` exists, message the `replace-searxng-sheet-agent-with-msearch` session with the commit to pin `hymnserve` to (it deploys on its own loopback port; 18084 stays SearXNG).
+
 ## Conductor handoff
 
 - **State:** T1–T16 are all merged into `master` (latest code merge `40553e6`, T16). Every worker branch and worktree is cleaned up. The set `msearch` holds only the conductor, with no workers.
 - **Crawl status (2026-12-04):** the first Actions crawl ran 8 chained links (runs 46864280276 → 47242172695), saved ~17.6k pages and stopped at the chain limit; its state is in the Actions cache. `CRAWL_SCHEDULE=on` was set on 2026-12-04, so runs continue every 6 h from the cached state and republish `index-latest`. truongca's 7 categories are much larger than estimated (each link discovers ~2.6k more hymn URLs from listing pages). T16 (merged 40553e6) makes every link publish a partial index; run 47290012612 published the first partial index (17,703 pages) on 2026-12-04 and dispatched link 47291411433.
+- **Planned (2026-12-04):** T17 and T18 (see "Sheet-agent integration"): minh chose option A for sheet-agent. Plan them with minh first; T17 before T18.
 - **Next for minh:**
   1. Download `index-latest` (partial until the crawl pass finishes; notes say `index=partial|complete`), verify sha256, serve with `hymnserve` built from current `master`.
   2. The 6-hourly schedule is on (`CRAWL_SCHEDULE=on`); later runs republish the index when it changes.
