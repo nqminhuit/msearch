@@ -37,8 +37,8 @@ const (
 	catImages   = "images"
 	catGeneral  = "general"
 
-	formatHTML     = "html"
-	formatJSON     = "json"
+	formatHTML = "html"
+	formatJSON = "json"
 )
 
 //go:embed templates/*.html static/style.css
