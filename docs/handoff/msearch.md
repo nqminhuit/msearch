@@ -81,34 +81,35 @@ T18 plan outline:
 - Drop the filler tokens `sheet`, `nhac`, `pdf` (after `normalize.Text`) when other tokens remain; never send an empty match expression.
 - Keep the SearXNG JSON shape and HTML behaviour; update README (`/search` bullet, intro "never the full lyrics" line, "asset addresses are shown only as text").
 
-When both are merged and a compatible `index-latest` exists, message the `replace-searxng-sheet-agent-with-msearch` session with the commit to pin `hymnserve` to (it deploys on its own loopback port; 18084 stays SearXNG).
+Done 2026-12-04: `replace-searxng-sheet-agent-with-msearch` was told to build `hymnserve` from the `commit=` in `index-latest`'s notes (known good fd5d029); it deploys on its own loopback port (18084 stays SearXNG).
 
 ## Conductor handoff
 
-- **State:** T1–T16 are all merged into `master` (latest code merge `40553e6`, T16). Every worker branch and worktree is cleaned up. The set `msearch` holds only the conductor, with no workers.
-- **Crawl status (2026-12-04):** the first Actions crawl ran 8 chained links (runs 46864280276 → 47242172695), saved ~17.6k pages and stopped at the chain limit; its state is in the Actions cache. `CRAWL_SCHEDULE=on` was set on 2026-12-04, so runs continue every 6 h from the cached state and republish `index-latest`. truongca's 7 categories are much larger than estimated (each link discovers ~2.6k more hymn URLs from listing pages). T16 (merged 40553e6) makes every link publish a partial index; run 47290012612 published the first partial index (17,703 pages) on 2026-12-04 and dispatched link 47291411433.
-- **T17/T18:** both merged 2026-12-04 (T17 bef10e1, T18 282f9f2). On minh's request the old-code link 47308497912 was cancelled at 11:09 UTC (its state was saved to cache `crawl-state-47308497912-1`) and a new chain started: run 47322584189 on 0a37d59 (T17+T18), restored from that cache. That link was cancelled after T19 merged; test run 47325376781 (`min_spacing=1s`, 5 min) published the first SchemaVersion 4 `index-latest` (sha256 9449b7a9…, commit fd5d029), and a new chain at 5 s started from its cache. Live acceptance passed on it (session `msearch`, 2026-12-04): sheet-agent's two GETs for 2 truongca and 2 dieuca hymns return results that pass its filters; magic bytes OK for truongca PDF/JPG and Drive PDF; no-`categories`, paging and filler-only queries OK. Sent to `replace-searxng-sheet-agent-with-msearch` (minh's choice): no hard pin; on each index fetch, build `hymnserve` from the `commit=` in `index-latest`'s notes (known good: fd5d029). minh's decisions: merge T17 any time (accepts the ~35–45 h refetch and SchemaVersion 4 `index-latest` while the crawl runs); T17 stays one ticket; HTML UI keeps asset addresses as text only; cap 8 assets per hymn.
+- **State (2026-12-04):** T1–T19 are all merged into `master` (latest code merge `fd5d029`, T19). Every worker session, branch and worktree is cleaned up; the set `msearch` holds only the conductor. T17–T19 went in as merge commits, not squashes.
+- **Sheet-agent (T17, T18):** done and accepted. Live acceptance on the first SchemaVersion 4 `index-latest` (sha256 9449b7a9…, commit fd5d029) passed in session `msearch`: sheet-agent's two GETs return results that pass its filters, and the magic bytes are OK. `replace-searxng-sheet-agent-with-msearch` was told (minh's choice) not to hard-pin: on each index fetch, build `hymnserve` from the `commit=` in `index-latest`'s notes (known good: fd5d029). Await its questions; it deploys on its own loopback port (18084 stays SearXNG).
+- **Crawl:** a new chain at the default 5 s spacing started at 11:33 UTC (run 47326271385, link 0) from the cache of test run 47325376781. It refetches every hymn for assets (~35–45 h); each link republishes a partial `index-latest`; after link 8 it stops at the chain limit and the 6-hourly schedule (`CRAWL_SCHEDULE=on`) continues. Earlier links 47308497912 and 47322584189 were cancelled on minh's request (state saved each time). Asset coverage at fd5d029: 251 hymns (63 truongca, 188 dieuca), 254 pdf, 62 image.
 - **Next for minh:**
-  1. Download `index-latest` (partial until the crawl pass finishes; notes say `index=partial|complete`), verify sha256, serve with `hymnserve` built from current `master`.
-  2. The 6-hourly schedule is on (`CRAWL_SCHEDULE=on`); later runs republish the index when it changes.
-  3. From the first index, check truongca's page count, the `outdated` and `fallbacks` counters, and re-time a common-word search (offline estimate ~20–30 ms).
-  4. When SearXNG is set up, fill in its podman network and alias in the README container example and test the `json_engine` entry (`!ms`).
+  1. Watch the chain; when the refetch is through, check that truongca hymns carry a pdf plus nhac images and dieuca hymns Drive pdfs; watch `fallbacks` and hymns with zero assets (T17.md).
+  2. Check truongca's page count and re-time a common-word search on a full index (offline estimate ~20–30 ms).
+  3. When SearXNG is set up, fill in its podman network and alias in the README container example and test the `json_engine` entry (`!ms`).
 - **Candidate tickets (not planned; propose to minh first):**
-  - an index updater script plus a systemd timer that downloads `index-latest`, verifies the sha256, swaps the index and restarts `hymnserve`;
-  - IPv4-only bind for `0.0.0.0` (T9 note);
+  - an index updater script plus a systemd timer that downloads `index-latest`, verifies the sha256, builds `hymnserve` from its `commit=`, swaps the index and restarts `hymnserve` (sheet-agent needs the same);
   - skip asset labels that are only "PDF"/"[PDF]" (truongca `content` reads "PDF · [PDF] · …"; cosmetic);
-  - dieuca has no image assets, so sheet-agent's images query returns nothing for dieuca hymns (coverage, not a bug);
   - removing a host from a source's `asset_hosts` makes index builds fail until every hymn still linking that host is refetched (T17 note); drop or skip such assets instead;
+  - dieuca has no image assets, so sheet-agent's images query returns nothing for dieuca hymns (coverage, not a bug);
+  - IPv4-only bind for `0.0.0.0` (T9 note);
   - more sources through config, each with a short trial.
 - **minh's decisions to keep:**
   - The index may be public (T15 release asset). `state.sqlite` stays in the Actions cache only, never published.
-  - Spacing is 5 s plus up to 3 s jitter. A no-cache robots.txt is reused in memory for 1 h.
+  - Default spacing 5 s with jitter up to 60% of the spacing (0–3 s); `min_spacing` (1–60 s) only for short tests (1 s for ≤ 5 min). A no-cache robots.txt is reused in memory for 1 h.
+  - JSON results link sheet files directly (option A); HTML shows asset addresses as text only; cap 8 assets per hymn.
   - Liturgical listings on truongca are not followed. `lyric_mode` is `text` for both sources.
 - **Rules:**
   - Plain `gh` (logged in as nqminhuit on this machine); never `gh auth login/logout/switch`.
-  - Workers merge (squash) only on minh's in-pane OK, and do their own cleanup.
+  - Workers merge only on minh's in-pane OK, and do their own cleanup.
   - The conductor commits worker handoffs together with the board, on `master`.
-  - Fleet tool: `lazarus fleet` moved to `/opt/minh/linux-config/tools/fleet.sh` (also `fleet` in `~/.local/bin`); `lazarus.sh fleet` no longer works.
+  - Cancelling a crawl run is safe: the state is saved by an `always()` step; check `Save crawl state: success` before dispatching the next one.
+  - Fleet tool: `/opt/minh/linux-config/tools/fleet.sh` (also `fleet` in `~/.local/bin`).
 
 ## Task
 
