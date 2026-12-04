@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"msearch/internal/config"
 )
 
 func TestParseSnippet(t *testing.T) {
@@ -101,5 +103,42 @@ func TestImmutablePoolAppliesPragmasToEveryConnection(t *testing.T) {
 	}
 	if stats := db.Stats(); stats.InUse != 2 || stats.WaitCount != 1 {
 		t.Fatalf("unexpected pool stats: %+v", stats)
+	}
+}
+
+func TestDropFillers(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		in, out []string
+	}{
+		{"drops fillers", []string{"x", "sheet", "nhac", "pdf"}, []string{"x"}},
+		{"keeps all-filler input", []string{"sheet", "nhac"}, []string{"sheet", "nhac"}},
+		{"keeps plain word", []string{"x"}, []string{"x"}},
+		{"keeps word order", []string{"nhac", "x"}, []string{"x"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := dropFillers(tt.in); !reflect.DeepEqual(got, tt.out) {
+				t.Fatalf("dropFillers(%v) = %v, want %v", tt.in, got, tt.out)
+			}
+		})
+	}
+}
+
+func TestAssetKindsTypes(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		kind AssetKinds
+		want []string
+	}{
+		{"image", AssetImage, []string{config.AssetTypeImage}},
+		{"pdf", AssetPDF, []string{config.AssetTypePDF}},
+		{"both", AssetImage | AssetPDF, []string{config.AssetTypeImage, config.AssetTypePDF}},
+		{"page mode", 0, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.kind.types(); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("types() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

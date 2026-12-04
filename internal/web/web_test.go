@@ -186,7 +186,7 @@ func TestSearchOverloadDoesNotQueue(t *testing.T) {
 	wantStatus(t, get(h, "/readyz"), http.StatusOK)
 }
 
-func fixtureHandler(t *testing.T, extra func(sourceID, origin string) state.Hymn) (*search.Index, http.Handler) {
+func fixtureHandler(t *testing.T, extra ...func(sourceID, origin string) state.Hymn) (*search.Index, http.Handler) {
 	t.Helper()
 	cfg, err := sources.LoadConfig(filepath.Join("..", "..", "config", "sources.example.json"))
 	if err != nil {
@@ -197,8 +197,8 @@ func fixtureHandler(t *testing.T, extra func(sourceID, origin string) state.Hymn
 	if err != nil {
 		t.Fatal(err)
 	}
-	if extra != nil {
-		hymns = append(hymns, extra(src.ID, src.Origin))
+	for _, add := range extra {
+		hymns = append(hymns, add(src.ID, src.Origin))
 	}
 	dir := t.TempDir()
 	statePath, indexPath := filepath.Join(dir, "state.sqlite"), filepath.Join(dir, "search.sqlite")
@@ -227,7 +227,7 @@ func fixtureHandler(t *testing.T, extra func(sourceID, origin string) state.Hymn
 }
 
 func TestFixtureToIndexToWeb(t *testing.T) {
-	reader, h := fixtureHandler(t, nil)
+	reader, h := fixtureHandler(t)
 	wantStatus(t, get(h, "/readyz"), http.StatusOK)
 	meta := reader.Metadata()
 	hostURL, err := url.Parse(meta.SourceOrigins[config.SyntheticSourceID])
@@ -782,7 +782,7 @@ func TestSearchJSONOverloadDoesNotQueue(t *testing.T) {
 }
 
 func TestSearchJSONFixtureIndex(t *testing.T) {
-	reader, h := fixtureHandler(t, nil)
+	reader, h := fixtureHandler(t)
 	origin := reader.Metadata().SourceOrigins[config.SyntheticSourceID]
 	originURL, err := url.Parse(origin)
 	if err != nil {
@@ -828,4 +828,293 @@ func TestSearchPOSTEmptyBodyWithoutContentType(t *testing.T) {
 	if got != (search.Query{Text: "x", Page: 1}) {
 		t.Fatalf("backend got %+v", got)
 	}
+}
+
+// sheetHymn is a hymn with one image, a PDF, and a PDF whose URL has no .pdf suffix.
+func sheetHymn(slug string) func(id, origin string) state.Hymn {
+	return func(id, origin string) state.Hymn {
+		return state.Hymn{
+			SourceID: id, URL: origin + "/hymns/" + slug, Title: "Zelmora " + slug, ParserVersion: "web-test",
+			Assets: []state.Asset{
+				{URL: origin + "/sheets/" + slug + "-1.jpg", Label: "Ảnh " + slug, Type: "image"},
+				{URL: origin + "/sheets/" + slug + "-2.pdf", Label: "Bản " + slug, Type: "pdf"},
+				{URL: origin + "/files/sheet?id=" + slug, Label: "Mẫu " + slug, Type: "pdf"},
+			},
+		}
+	}
+}
+
+const searchZelmoraJSON = "/search?q=zelmora&format=json"
+
+func TestCategoriesImagesReturnSheetImages(t *testing.T) {
+	reader, h := fixtureHandler(t, sheetHymn("alpha"), sheetHymn("beta"))
+	origin := reader.Metadata().SourceOrigins[config.SyntheticSourceID]
+	originURL, err := url.Parse(origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := wantJSON(t, get(h, "/search?q=zelmora&categories=images&format=json"), http.StatusOK)
+	results := resultList(t, body)
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want one image per hymn", len(results))
+	}
+	for _, slug := range []string{"alpha", "beta"} {
+		var found bool
+		for _, r := range results {
+			if r["img_src"] != origin+"/sheets/"+slug+"-1.jpg" {
+				continue
+			}
+			found = true
+			wantField(t, r, "url", origin+"/hymns/"+slug)
+			wantField(t, r, "category", "images")
+			wantField(t, r, "parsed_url", []any{"https", originURL.Host, "/hymns/" + slug, "", "", ""})
+		}
+		if !found {
+			t.Errorf("no image row for hymn %s", slug)
+		}
+	}
+}
+
+func TestCategoriesGeneralReturnsPDFAssets(t *testing.T) {
+	reader, h := fixtureHandler(t, sheetHymn("alpha"))
+	origin := reader.Metadata().SourceOrigins[config.SyntheticSourceID]
+	body := wantJSON(t, get(h, "/search?q=zelmora&categories=general&format=json"), http.StatusOK)
+	results := resultList(t, body)
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want the two PDF assets", len(results))
+	}
+	var found bool
+	for _, r := range results {
+		if r["url"] != origin+"/sheets/alpha-2.pdf" {
+			continue
+		}
+		found = true
+		content, _ := r["content"].(string)
+		if !strings.Contains(content, "PDF") || !strings.Contains(content, "Bản alpha") {
+			t.Errorf("content = %q, want PDF and label", content)
+		}
+		wantField(t, r, "category", "general")
+		if hasKey(r, "img_src") {
+			t.Error("general row has img_src")
+		}
+	}
+	if !found {
+		t.Fatal("no row for the PDF asset URL")
+	}
+}
+
+func TestCategoriesUnknownNamesGiveEmptyResults(t *testing.T) {
+	var searched bool
+	h := newHandler(func(context.Context, search.Query) (search.Page, error) {
+		searched = true
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	body := wantJSON(t, get(h, "/search?q=zelmora&categories=videos&format=json"), http.StatusOK)
+	if searched {
+		t.Fatal("unknown category ran a search")
+	}
+	if len(resultList(t, body)) != 0 {
+		t.Fatal("unknown category returned results")
+	}
+	wantField(t, body, "number_of_results", 0.0)
+}
+
+func TestCategoriesListsAndSpacesAreUnion(t *testing.T) {
+	_, h := fixtureHandler(t, sheetHymn("alpha"), sheetHymn("beta"))
+	images := resultList(t, wantJSON(t, get(h, "/search?q=zelmora&categories=images&format=json"), http.StatusOK))
+	union := resultList(t, wantJSON(t, get(h, "/search?q=zelmora&categories=images,general&format=json"), http.StatusOK))
+	ignored := resultList(t, wantJSON(t, get(h, "/search?q=zelmora&categories=images,videos&format=json"), http.StatusOK))
+	spaced := resultList(t, wantJSON(t, get(h, "/search?"+url.Values{"q": {"zelmora"}, "categories": {" images , general "}, "format": {"json"}}.Encode()), http.StatusOK))
+	if !reflect.DeepEqual(ignored, images) {
+		t.Errorf("images,videos = %v, want the images results", ignored)
+	}
+	if !reflect.DeepEqual(spaced, union) {
+		t.Errorf("spaced list = %v, want %v", spaced, union)
+	}
+	if len(union) != 6 {
+		t.Errorf("union has %d rows, want 2 images and 4 PDFs", len(union))
+	}
+}
+
+func TestCategoriesRepeatedParamIsBadRequest(t *testing.T) {
+	_, h := fixtureHandler(t, sheetHymn("alpha"))
+	wantJSONError(t, get(h, "/search?q=zelmora&categories=images&categories=general&format=json"), http.StatusBadRequest)
+}
+
+func TestCategoriesAbsentKeepsPageResults(t *testing.T) {
+	_, h := fixtureHandler(t, sheetHymn("alpha"))
+	results := resultList(t, wantJSON(t, get(h, "/search?q=zelmora&format=json"), http.StatusOK))
+	if len(results) == 0 {
+		t.Fatal("no page results for the sheet hymn")
+	}
+	for _, r := range results {
+		if hasKey(r, "img_src") {
+			t.Errorf("page result has img_src: %v", r)
+		}
+	}
+}
+
+func TestCategoriesHTMLIgnoresCategories(t *testing.T) {
+	var got search.Query
+	h := newHandler(func(_ context.Context, q search.Query) (search.Page, error) {
+		got = q
+		return search.Page{Page: 1}, nil
+	}, snapshot.Metadata{})
+	wantStatus(t, get(h, "/search?q=zelmora&categories=images"), http.StatusOK)
+	if got.Assets != 0 {
+		t.Fatalf("HTML search got Assets = %d, want 0", got.Assets)
+	}
+}
+
+func TestCategoriesPOSTFormOverridesQuery(t *testing.T) {
+	_, h := fixtureHandler(t, sheetHymn("alpha"))
+	w := postSearch(h, "/search?q=zelmora&categories=images&format=json", "categories=general", formMediaType)
+	results := resultList(t, wantJSON(t, w, http.StatusOK))
+	if len(results) != 2 {
+		t.Fatalf("got %d results, want the two PDF assets", len(results))
+	}
+	for _, r := range results {
+		wantField(t, r, "category", "general")
+	}
+}
+
+// Sheet-agent acceptance: its own collect runs over the two /search replies.
+func TestSheetAgentCollectsEverySheetFile(t *testing.T) {
+	reader, h := fixtureHandler(t, sheetHymn("alpha"), sheetHymn("beta"))
+	origin := reader.Metadata().SourceOrigins[config.SyntheticSourceID]
+	images := sheetAgentResults(t, h, url.Values{"q": {"zelmora sheet nhạc"}, "categories": {"images"}, "format": {"json"}, "language": {"vi"}, "pageno": {"1"}})
+	general := sheetAgentResults(t, h, url.Values{"q": {"zelmora pdf"}, "categories": {"general"}, "format": {"json"}, "language": {"vi"}, "pageno": {"1"}})
+	got := map[string]int{}
+	for _, c := range collect(images, general) {
+		got[c.fileURL]++
+	}
+	want := []string{
+		origin + "/sheets/alpha-1.jpg", origin + "/sheets/beta-1.jpg",
+		origin + "/sheets/alpha-2.pdf", origin + "/sheets/beta-2.pdf",
+		origin + "/files/sheet?id=alpha", origin + "/files/sheet?id=beta",
+	}
+	if len(got) != len(want) {
+		t.Errorf("collect returned %d candidates, want %d", len(got), len(want))
+	}
+	for _, u := range want {
+		if n := got[u]; n != 1 {
+			t.Errorf("%s returned %d times, want once", u, n)
+		}
+	}
+}
+
+// textDriveHandler serves a text-mode source whose hymn has a Drive PDF and a same-origin image.
+func textDriveHandler(t *testing.T) http.Handler {
+	t.Helper()
+	src := config.Source{ID: "drive-text-src", Origin: "https://text.example"}
+	hymn := state.Hymn{SourceID: src.ID, URL: src.Origin + "/hymns/drive-song", Title: "Marnelith bản Drive", ParserVersion: "web-test",
+		Assets: []state.Asset{
+			{URL: "https://drive.google.com/uc?export=download&id=Dv7Qz1", Label: "Bản Drive", Type: "pdf"},
+			{URL: src.Origin + "/sheets/x.jpg", Label: "Ảnh", Type: "image"},
+		}}
+	dir := t.TempDir()
+	statePath, indexPath := filepath.Join(dir, "state.sqlite"), filepath.Join(dir, "search.sqlite")
+	store, err := state.Open(t.Context(), statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.UpsertSource(t.Context(), state.Source{ID: src.ID, Origin: src.Origin, Enabled: true, ConfigHash: "web-test",
+		LyricMode: config.LyricModeText, AssetHosts: []string{"https://drive.google.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertHymn(t.Context(), hymn); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Build(t.Context(), statePath, indexPath); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := search.Open(t.Context(), indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+	return New(reader)
+}
+
+// The Drive PDF URL has no .pdf suffix, so collect must keep it through mentionsPDF.
+func TestSheetAgentKeepsDrivePDF(t *testing.T) {
+	h := textDriveHandler(t)
+	const driveURL = "https://drive.google.com/uc?export=download&id=Dv7Qz1"
+	images := sheetAgentResults(t, h, url.Values{"q": {"marnelith sheet nhạc"}, "categories": {"images"}, "format": {"json"}, "language": {"vi"}, "pageno": {"1"}})
+	general := sheetAgentResults(t, h, url.Values{"q": {"marnelith pdf"}, "categories": {"general"}, "format": {"json"}, "language": {"vi"}, "pageno": {"1"}})
+	if len(general) != 1 || general[0].URL != driveURL {
+		t.Fatalf("general results = %+v, want only the Drive PDF", general)
+	}
+	if !strings.Contains(general[0].Content, "PDF") {
+		t.Errorf("content = %q, want PDF marker", general[0].Content)
+	}
+	var count int
+	for _, c := range collect(images, general) {
+		if c.fileURL == driveURL {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("Drive PDF collected %d times, want once", count)
+	}
+}
+
+func sheetAgentResults(t *testing.T, h http.Handler, params url.Values) []agentResult {
+	t.Helper()
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/search?"+params.Encode(), nil)
+	r.Header.Set("Accept", "application/json")
+	h.ServeHTTP(w, r)
+	wantStatus(t, w, http.StatusOK)
+	var body struct {
+		Results []agentResult `json:"results"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	return body.Results
+}
+
+// Copied verbatim from sheet-agent internal/webui/search.go at commit b27eadf; agentResult is renamed to avoid the package searxResult.
+// candidate is one link SearXNG offered, before any download.
+type candidate struct{ fileURL, pageURL, title, engine string }
+
+type agentResult struct {
+	URL     string `json:"url"`
+	ImgSrc  string `json:"img_src"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+	Engine  string `json:"engine"`
+}
+
+func mentionsPDF(r agentResult) bool {
+	return strings.Contains(strings.ToLower(r.Content), "pdf") || strings.Contains(strings.ToLower(r.Title), "pdf")
+}
+
+// collect merges the image and general answers into unique file links, alternating between the two so neither crowds out the other; each list keeps SearXNG's order.
+func collect(images, general []agentResult) []candidate {
+	var imgs, pdfs []candidate
+	for _, r := range images {
+		if r.ImgSrc != "" {
+			imgs = append(imgs, candidate{r.ImgSrc, r.URL, r.Title, r.Engine})
+		}
+	}
+	for _, r := range general {
+		u, err := url.Parse(r.URL)
+		if err == nil && (strings.HasSuffix(strings.ToLower(u.Path), ".pdf") || mentionsPDF(r)) {
+			pdfs = append(pdfs, candidate{r.URL, r.URL, r.Title, r.Engine})
+		}
+	}
+	seen := map[string]bool{}
+	var out []candidate
+	for i := 0; i < len(imgs) || i < len(pdfs); i++ {
+		for _, list := range [][]candidate{imgs, pdfs} {
+			if i < len(list) && !seen[list[i].fileURL] {
+				seen[list[i].fileURL] = true
+				out = append(out, list[i])
+			}
+		}
+	}
+	return out
 }

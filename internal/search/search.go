@@ -18,6 +18,7 @@ import (
 
 	"github.com/mattn/go-sqlite3"
 
+	"msearch/internal/config"
 	"msearch/internal/index/snapshot"
 	"msearch/internal/normalize"
 )
@@ -34,13 +35,38 @@ var (
 	ErrInvalidPage  = errors.New("search: page must be between 1 and 50")
 )
 
+// AssetKinds selects sheet asset types for asset mode. Zero means page mode.
+type AssetKinds uint8
+
+const (
+	AssetImage AssetKinds = 1 << iota
+	AssetPDF
+)
+
+// fillerTokens are normalized words ignored in asset mode when other words remain.
+var fillerTokens = map[string]bool{"sheet": true, "nhac": true, "pdf": true}
+
+// types lists the stored asset types selected by k, in a fixed order.
+func (k AssetKinds) types() []string {
+	var t []string
+	if k&AssetImage != 0 {
+		t = append(t, config.AssetTypeImage)
+	}
+	if k&AssetPDF != 0 {
+		t = append(t, config.AssetTypePDF)
+	}
+	return t
+}
+
 // Query uses whitespace-separated normalized tokens that all must match.
 // Source and Category are optional, exact filters. Page zero means page one.
+// A non-zero Assets pages over matching sheet assets, one Result per asset.
 type Query struct {
 	Text     string
 	Source   string
 	Category string
 	Page     int
+	Assets   AssetKinds
 }
 
 type Asset struct {
@@ -75,6 +101,8 @@ type Result struct {
 	Categories      []string      `json:"categories"`
 	Assets          []Asset       `json:"assets"`
 	Snippet         []SnippetPart `json:"snippet"`
+	// Asset is the asset this row stands for in asset mode.
+	Asset *Asset `json:"asset,omitempty"`
 }
 
 // SnippetText returns the snippet as plain text without highlight markers.
@@ -169,7 +197,7 @@ func (i *Index) checkReady(ctx context.Context) error {
 	if token == "" || normalize.Text(token) != token {
 		return errors.New("invalid indexed title")
 	}
-	results, err := i.find(ctx, matchExpression([]string{token}), "", "", 1, 0)
+	results, err := i.find(ctx, matchExpression([]string{token}), "", "", 0, 1, 0)
 	if err != nil {
 		return err
 	}
@@ -210,10 +238,13 @@ func (i *Index) Search(ctx context.Context, q Query) (Page, error) {
 		return Page{}, ErrInvalidQuery
 	}
 	tokens := strings.Split(normalized, " ")
+	if q.Assets != 0 {
+		tokens = dropFillers(tokens)
+	}
 	if len(tokens) > MaxQueryTokens {
 		return Page{}, ErrInvalidQuery
 	}
-	results, err := i.find(ctx, matchExpression(tokens), q.Source, q.Category, PageSize+1, (page-1)*PageSize)
+	results, err := i.find(ctx, matchExpression(tokens), q.Source, q.Category, q.Assets, PageSize+1, (page-1)*PageSize)
 	if err != nil {
 		return Page{}, err
 	}
@@ -222,6 +253,20 @@ func (i *Index) Search(ctx context.Context, q Query) (Page, error) {
 		results = results[:PageSize]
 	}
 	return Page{Results: results, Page: page, HasNext: hasNext}, nil
+}
+
+// dropFillers removes filler words unless that would leave nothing.
+func dropFillers(tokens []string) []string {
+	kept := make([]string, 0, len(tokens))
+	for _, t := range tokens {
+		if !fillerTokens[t] {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) == 0 {
+		return tokens
+	}
+	return kept
 }
 
 func boundedText(text string) bool {
@@ -247,19 +292,47 @@ const (
 	snippetEnd   = '\x02'
 )
 
-var searchSQL = `
-	SELECT d.id, d.url_id, d.source_id, d.url, d.title, d.alternate_titles,
+var searchColumns = `d.id, d.url_id, d.source_id, d.url, d.title, d.alternate_titles,
 		d.composer, d.lyricist, d.opening_line, d.language, d.categories_json, d.assets_json,
-		snippet(hymn_fts, 4, char(1), char(2), '…', ` + fmt.Sprint(SnippetTokens) + `)
-	FROM hymn_fts JOIN documents AS d ON d.id = hymn_fts.rowid
+		snippet(hymn_fts, 4, char(1), char(2), '…', ` + fmt.Sprint(SnippetTokens) + `)`
+
+const (
+	searchWhere = `
 	WHERE hymn_fts MATCH ?
 		AND (? = '' OR d.source_id = ?)
-		AND (? = '' OR EXISTS (SELECT 1 FROM json_each(d.categories_json) WHERE value = ?))
-	ORDER BY bm25(hymn_fts, 10.0, 8.0, 5.0, 4.0, 1.0) ASC, d.id ASC
+		AND (? = '' OR EXISTS (SELECT 1 FROM json_each(d.categories_json) WHERE value = ?))`
+	searchRank = `bm25(hymn_fts, 10.0, 8.0, 5.0, 4.0, 1.0) ASC, d.id ASC`
+)
+
+var searchSQL = `
+	SELECT ` + searchColumns + `
+	FROM hymn_fts JOIN documents AS d ON d.id = hymn_fts.rowid` + searchWhere + `
+	ORDER BY ` + searchRank + `
 	LIMIT ? OFFSET ?`
 
-func (i *Index) find(ctx context.Context, match, source, category string, limit, offset int) ([]Result, error) {
-	rows, err := i.db.QueryContext(ctx, searchSQL, match, source, source, category, category, limit, offset)
+// assetSQL pages over asset rows; the type list uses one placeholder per selected type.
+func assetSQL(types int) string {
+	return `
+	SELECT ` + searchColumns + `, a.value
+	FROM hymn_fts JOIN documents AS d ON d.id = hymn_fts.rowid
+		JOIN json_each(d.assets_json) AS a` + searchWhere + `
+		AND json_extract(a.value, '$.type') IN (` + strings.TrimSuffix(strings.Repeat("?,", types), ",") + `)
+	ORDER BY ` + searchRank + `, a.key ASC
+	LIMIT ? OFFSET ?`
+}
+
+func (i *Index) find(ctx context.Context, match, source, category string, kinds AssetKinds, limit, offset int) ([]Result, error) {
+	query := searchSQL
+	args := []any{match, source, source, category, category}
+	if kinds != 0 {
+		types := kinds.types()
+		query = assetSQL(len(types))
+		for _, t := range types {
+			args = append(args, t)
+		}
+	}
+	args = append(args, limit, offset)
+	rows, err := i.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("search: query index: %w", err)
 	}
@@ -267,9 +340,13 @@ func (i *Index) find(ctx context.Context, match, source, category string, limit,
 	results := make([]Result, 0, limit)
 	for rows.Next() {
 		var r Result
-		var categories, assets, snippet string
-		if err := rows.Scan(&r.ID, &r.URLID, &r.SourceID, &r.URL, &r.Title, &r.AlternateTitles,
-			&r.Composer, &r.Lyricist, &r.OpeningLine, &r.Language, &categories, &assets, &snippet); err != nil {
+		var categories, assets, snippet, asset string
+		dest := []any{&r.ID, &r.URLID, &r.SourceID, &r.URL, &r.Title, &r.AlternateTitles,
+			&r.Composer, &r.Lyricist, &r.OpeningLine, &r.Language, &categories, &assets, &snippet}
+		if kinds != 0 {
+			dest = append(dest, &asset)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("search: read result: %w", err)
 		}
 		if err := json.Unmarshal([]byte(categories), &r.Categories); err != nil {
@@ -277,6 +354,12 @@ func (i *Index) find(ctx context.Context, match, source, category string, limit,
 		}
 		if err := json.Unmarshal([]byte(assets), &r.Assets); err != nil {
 			return nil, fmt.Errorf("search: decode assets: %w", err)
+		}
+		if kinds != 0 {
+			r.Asset = new(Asset)
+			if err := json.Unmarshal([]byte(asset), r.Asset); err != nil {
+				return nil, fmt.Errorf("search: decode asset: %w", err)
+			}
 		}
 		origin, ok := i.meta.SourceOrigins[r.SourceID]
 		if !ok || strings.ContainsRune(r.URL, '#') || !snapshot.SameOriginLink(r.URL, origin) {
