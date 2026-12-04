@@ -26,6 +26,7 @@ Set `msearch`, conductor `msearch-conductor`. "Merged" means merged into `master
 | T17 | Live sheet assets: extract each hymn page's PDF and image sheet links into `assets` (types `pdf`, `image`), per-rule `within` scope, asset-host allowlist (migration `0006`), Drive links rewritten to direct download, cap 8 per hymn; snapshot SchemaVersion 4 with `Metadata.SourceAssetHosts` | merged (bef10e1, merge commit); branch and worktree cleaned up | [#19](https://github.com/nqminhuit/msearch/pull/19) | – | done; after-refetch checks in T17.md; refetch running in the 5 s chain |
 | T18 | `/search` for sheet-agent: `categories=images` returns one result per image asset (`img_src`), `categories=general` one per PDF asset; filler terms (`sheet`, `nhac`, `pdf`) dropped from matching | merged (282f9f2, merge commit); live acceptance passed on index fd5d029 | [#18](https://github.com/nqminhuit/msearch/pull/18) | – | done; sheet-agent session told how to deploy |
 | T19 | Configurable crawl spacing: `hymncrawl -min-spacing` (default 5s, floor 1s, jitter 60% of spacing) and `crawl.yml` input `min_spacing` (`Ns`, 1–60, default 5s, passed along the chain) | merged (fd5d029); worktree and branch cleaned up | [#20](https://github.com/nqminhuit/msearch/pull/20) | – | done; 1s/5m test run 47325376781 saved 131 hymns and published the first SchemaVersion 4 `index-latest` (18,977 pages, 251 hymns with assets: 254 pdf, 62 image); chain restarted at 5s |
+| T20 | `hymnserve` request logging (key=value to stderr, `/search` fields incl. capped/escaped `q`, health checks only on non-200) and skip "PDF"/"[PDF]" asset labels in `content` | starting (session T20) | – | – | T20: plan, stacea → chacea → review; after merge, tell `replace-searxng-sheet-agent-with-msearch` (reaches the NUC with the next republished `index-latest`) |
 
 Merging: minh allows each worker to squash-merge its own PR once review and CI pass (rebase first if behind or conflicting).
 
@@ -93,7 +94,6 @@ Done 2026-12-04: `replace-searxng-sheet-agent-with-msearch` was told to build `h
   2. Check truongca's page count and re-time a common-word search on a full index (offline estimate ~20–30 ms).
   3. When SearXNG is set up, fill in its podman network and alias in the README container example and test the `json_engine` entry (`!ms`).
 - **Candidate tickets (not planned; propose to minh first):**
-  - skip asset labels that are only "PDF"/"[PDF]" (truongca `content` reads "PDF · [PDF] · …"; cosmetic);
   - removing a host from a source's `asset_hosts` makes index builds fail until every hymn still linking that host is refetched (T17 note); drop or skip such assets instead;
   - dieuca has no image assets, so sheet-agent's images query returns nothing for dieuca hymns (coverage, not a bug);
   - IPv4-only bind for `0.0.0.0` (T9 note);
