@@ -19,6 +19,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"msearch/internal/config"
 	"msearch/internal/index/snapshot"
 	"msearch/internal/search"
 )
@@ -32,8 +33,12 @@ const (
 	paramQuery  = "q"
 	paramPageno = "pageno"
 	paramFormat = "format"
-	formatHTML  = "html"
-	formatJSON  = "json"
+	paramCats   = "categories"
+	catImages   = "images"
+	catGeneral  = "general"
+
+	formatHTML     = "html"
+	formatJSON     = "json"
 )
 
 //go:embed templates/*.html static/style.css
@@ -306,6 +311,7 @@ type searxResult struct {
 	ParsedURL     [6]string `json:"parsed_url"`
 	Positions     []int     `json:"positions"`
 	PublishedDate *string   `json:"publishedDate"`
+	ImgSrc        string    `json:"img_src,omitempty"`
 }
 
 type searxResponse struct {
@@ -355,12 +361,27 @@ func (h *handler) serveSearxng(w http.ResponseWriter, r *http.Request) {
 		h.serveHTML(w, r, q)
 		return
 	}
+	if v := params[paramCats]; len(v) > 1 {
+		jsonError(w, http.StatusBadRequest, errBadParams)
+		return
+	} else if len(v) == 1 {
+		q.Assets = parseCategories(v[0])
+	}
 	if h.find == nil {
 		jsonError(w, http.StatusServiceUnavailable, errUnavailable)
 		return
 	}
 	if strings.TrimSpace(q.Text) == "" {
 		jsonError(w, http.StatusBadRequest, errEmptyQuery)
+		return
+	}
+	if v := params[paramCats]; len(v) == 1 && strings.TrimSpace(v[0]) != "" && q.Assets == 0 {
+		body, err := marshalSearx(q, search.Page{})
+		if err != nil {
+			jsonError(w, http.StatusServiceUnavailable, errFailed)
+			return
+		}
+		writeJSON(w, http.StatusOK, body)
 		return
 	}
 	page, out := h.execute(r.Context(), q)
@@ -438,6 +459,35 @@ func searxQuery(params url.Values) (search.Query, bool) {
 	return q, true
 }
 
+// parseCategories maps a comma list of SearXNG categories to asset kinds; unknown names are ignored.
+func parseCategories(list string) search.AssetKinds {
+	var kinds search.AssetKinds
+	for _, name := range strings.Split(list, ",") {
+		switch strings.TrimSpace(name) {
+		case catImages:
+			kinds |= search.AssetImage
+		case catGeneral:
+			kinds |= search.AssetPDF
+		}
+	}
+	return kinds
+}
+
+// assetRow fills the url, content, category and img_src fields of an asset-mode row.
+func assetRow(res search.Result) (link, content, category, imgSrc string) {
+	snippet := res.SnippetText()
+	if res.Asset.Type == config.AssetTypeImage {
+		return res.URL, snippet, catImages, res.Asset.URL
+	}
+	parts := []string{"PDF"}
+	for _, p := range []string{res.Asset.Label, snippet} {
+		if p = strings.TrimSpace(p); p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return res.Asset.URL, strings.Join(parts, " · "), catGeneral, ""
+}
+
 func marshalSearx(q search.Query, page search.Page) ([]byte, error) {
 	resp := searxResponse{
 		Query:               q.Text,
@@ -450,22 +500,27 @@ func marshalSearx(q search.Query, page search.Page) ([]byte, error) {
 		UnresponsiveEngines: []string{},
 	}
 	for i, res := range page.Results {
-		u, err := url.Parse(res.URL)
+		link, content, category, imgSrc := res.URL, res.SnippetText(), catGeneral, ""
+		if res.Asset != nil {
+			link, content, category, imgSrc = assetRow(res)
+		}
+		u, err := url.Parse(link)
 		if err != nil {
 			return nil, err
 		}
 		pos := (q.Page-1)*search.PageSize + i + 1
 		resp.Results = append(resp.Results, searxResult{
-			URL:           res.URL,
+			URL:           link,
 			Title:         res.Title,
-			Content:       res.SnippetText(),
+			Content:       content,
 			Engine:        res.SourceID,
 			Engines:       []string{res.SourceID},
 			Score:         1 / float64(pos),
-			Category:      "general",
+			Category:      category,
 			ParsedURL:     [6]string{u.Scheme, u.Host, u.EscapedPath(), "", u.RawQuery, ""},
 			Positions:     []int{pos},
 			PublishedDate: nil,
+			ImgSrc:        imgSrc,
 		})
 	}
 	return json.Marshal(resp)
