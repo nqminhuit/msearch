@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one crawl link and decides the next action (continue, publish or stop).
+# Runs one crawl link and decides the next action (continue, publish, limit or stop).
 set -euo pipefail
 
 : "${STATE_DIR:?}" "${MAX_DURATION:?}" "${CHAIN:?}" "${MAX_CHAIN:?}"
@@ -27,6 +27,7 @@ status=0
 if [ -f "$db" ]; then echo "state_exists=true" >>"$out"; else echo "state_exists=false" >>"$out"; fi
 
 action=stop
+index=""
 reason=""
 outcome=""
 requests=0
@@ -42,14 +43,18 @@ else
   case "$outcome" in
     done)
       action="publish"
+      index="complete"
       ;;
     max-duration | max-requests)
       if [ "$requests" -eq 0 ]; then
         reason="no progress: $outcome with 0 requests"
       elif [ $((CHAIN + 1)) -ge "$MAX_CHAIN" ]; then
-        reason="chain limit reached; the next scheduled run continues"
+        action="limit"
+        index="partial"
+        reason="chain limit reached after link $CHAIN"
       else
         action="continue"
+        index="partial"
       fi
       ;;
     *)
@@ -60,6 +65,7 @@ fi
 
 {
   echo "action=$action"
+  echo "index=$index"
   echo "reason=$reason"
   echo "outcome=$outcome"
   echo "requests=$requests"
