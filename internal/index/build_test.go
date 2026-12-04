@@ -856,3 +856,156 @@ func TestMetadataReturnsIndependentSourceOrigins(t *testing.T) {
 		t.Fatalf("Metadata allowed modification of source origins: %q", got)
 	}
 }
+
+const driveHost = "https://drive.google.com"
+
+// assetFixture builds a snapshot from a text source with Drive as its asset host, holding one
+// hymn with a Drive PDF and a same-origin image. It returns the state path, index path and artifact.
+func assetFixture(t *testing.T) (string, string, index.Artifact) {
+	t.Helper()
+	dir := t.TempDir()
+	statePath, outPath := filepath.Join(dir, "state.sqlite"), filepath.Join(dir, "index.sqlite")
+	store, err := state.Open(t.Context(), statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSource(t.Context(), state.Source{ID: textSourceID, Origin: textOrigin, Enabled: true,
+		ConfigHash: "assets-config", LyricMode: config.LyricModeText, AssetHosts: []string{driveHost}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertHymn(t.Context(), state.Hymn{SourceID: textSourceID, URL: textOrigin + "/hymns/co-tep",
+		Title: "Bản Có Tệp", OpeningLine: "Gió qua hiên nhỏ", Lyrics: "Gió qua hiên nhỏ, rừng xanh gọi về", ParserVersion: "test-v1",
+		Assets: []state.Asset{
+			{URL: driveHost + "/uc?export=download&id=AbC123", Type: "pdf", Label: "Bản PDF"},
+			{URL: textOrigin + "/images/trang-1.jpg", Type: "image", Label: "Trang 1"},
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return statePath, outPath, build(t, statePath, outPath)
+}
+
+func openSnapshotDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	dsn, err := snapshot.FileURI(path, "mode=ro")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestAssetFixtureRoundTripsHostsAndSearchesAssets(t *testing.T) {
+	_, out, artifact := assetFixture(t)
+	want := map[string][]string{textSourceID: {driveHost}}
+	if !reflect.DeepEqual(artifact.Metadata.SourceAssetHosts, want) {
+		t.Fatalf("build metadata asset hosts = %v; want %v", artifact.Metadata.SourceAssetHosts, want)
+	}
+	meta, err := snapshot.ReadMetadata(t.Context(), openSnapshotDB(t, out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(meta.SourceAssetHosts, want) {
+		t.Fatalf("ReadMetadata asset hosts = %v; want %v", meta.SourceAssetHosts, want)
+	}
+	reader := openSearch(t, out)
+	const query = "gió qua"
+	got := resultByURL(t, reader, query, textOrigin+"/hymns/co-tep")
+	wantAssets := []search.Asset{
+		{URL: driveHost + "/uc?export=download&id=AbC123", Type: "pdf", Label: "Bản PDF"},
+		{URL: textOrigin + "/images/trang-1.jpg", Type: "image", Label: "Trang 1"},
+	}
+	if !reflect.DeepEqual(got.Assets, wantAssets) {
+		t.Fatalf("result assets = %+v; want %+v", got.Assets, wantAssets)
+	}
+}
+
+func TestBuildChecksAssetHostsAndCount(t *testing.T) {
+	const page = textOrigin + "/hymns/ban-ca"
+	manyAssets := func(n int) string {
+		assets := make([]state.Asset, n)
+		for i := range assets {
+			assets[i] = state.Asset{URL: fmt.Sprintf("%s/images/%d.jpg", textOrigin, i), Type: "image", Label: "Trang"}
+		}
+		b, err := json.Marshal(assets)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	t.Run("asset on unlisted host", func(t *testing.T) {
+		src, out := handPopulatedState(t, handRow{textSourceID, "text", textOrigin, page, "https://evil.example/a.pdf"})
+		if _, err := index.Build(t.Context(), src, out); err == nil {
+			t.Fatal("built an index with an asset on an unlisted host")
+		}
+		requireMissing(t, out)
+	})
+	t.Run("asset on allowlisted host", func(t *testing.T) {
+		src, out := handPopulatedState(t, handRow{textSourceID, "text", textOrigin, page, driveHost + "/uc?export=download&id=X"})
+		updateSQLite(t, src, `UPDATE sources SET asset_hosts_json = ? WHERE id = ?`, `["`+driveHost+`"]`, textSourceID)
+		if _, err := index.Build(t.Context(), src, out); err != nil {
+			t.Fatalf("allowlisted asset rejected: %v", err)
+		}
+	})
+	for _, tt := range []struct {
+		name  string
+		count int
+		valid bool
+	}{{"eight assets", snapshot.MaxAssets, true}, {"nine assets", snapshot.MaxAssets + 1, false}} {
+		t.Run(tt.name, func(t *testing.T) {
+			src, out := handPopulatedState(t, handRow{textSourceID, "text", textOrigin, page, ""})
+			updateSQLite(t, src, `UPDATE hymns SET assets_json = ? WHERE id = 20`, manyAssets(tt.count))
+			_, err := index.Build(t.Context(), src, out)
+			if tt.valid != (err == nil) {
+				t.Fatalf("build with %d assets: err = %v; want valid = %t", tt.count, err, tt.valid)
+			}
+		})
+	}
+}
+
+func TestContentIDTracksAssetHosts(t *testing.T) {
+	statePath, _, first := assetFixture(t)
+	updateSQLite(t, statePath, `UPDATE sources SET asset_hosts_json = ? WHERE id = ?`,
+		`["`+driveHost+`","https://files.example"]`, textSourceID)
+	second := build(t, statePath, filepath.Join(t.TempDir(), "hosts.sqlite"))
+	if first.ContentID == second.ContentID || first.DocumentCount != second.DocumentCount {
+		t.Fatalf("asset host change: content IDs %s and %s, documents %d and %d; want a new ID for the same documents",
+			first.ContentID, second.ContentID, first.DocumentCount, second.DocumentCount)
+	}
+}
+
+func TestReadMetadataRejectsInvalidAssetHostMetadata(t *testing.T) {
+	_, out, _ := assetFixture(t)
+	original := fileBytes(t, out)
+	hosts := func(v string) []any { return []any{v} }
+	for _, tt := range []struct {
+		name, stmt string
+		args       []any
+	}{
+		{"missing key", `DELETE FROM metadata WHERE key = 'source_asset_hosts'`, nil},
+		{"key set differs from sources", `UPDATE metadata SET value = ? WHERE key = 'source_asset_hosts'`,
+			hosts(`{"other-src":["` + driveHost + `"]}`)},
+		{"invalid host", `UPDATE metadata SET value = ? WHERE key = 'source_asset_hosts'`,
+			hosts(`{"` + textSourceID + `":["http://drive.google.com"]}`)},
+		{"host equals source origin", `UPDATE metadata SET value = ? WHERE key = 'source_asset_hosts'`,
+			hosts(`{"` + textSourceID + `":["` + textOrigin + `"]}`)},
+		{"schema version 3", `PRAGMA user_version = 3`, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "tampered.sqlite")
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			updateSQLite(t, path, tt.stmt, tt.args...)
+			if _, err := snapshot.ReadMetadata(t.Context(), openSnapshotDB(t, path)); err == nil {
+				t.Fatal("ReadMetadata accepted tampered asset host metadata")
+			}
+		})
+	}
+}

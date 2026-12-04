@@ -50,14 +50,14 @@ func TestReadOnlyVersionTwoBeforeAndAfterUpgrade(t *testing.T) {
 	if err := migrate(ctx, db, statemigrations.Scripts()[:2]); err != nil {
 		t.Fatal(err)
 	}
-	s := &Store{db: db}
-	src := syntheticSource
-	src.LyricMode = config.LyricModeMetadataOnly
-	addSource(t, s, src)
+	// Schema 2 has no sources.asset_hosts_json, so the rows are inserted directly.
+	exec(t, db, `INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode)
+		VALUES ('synthetic', 'https://offline.invalid', 1, 'fixture-config-v1', 'metadata-only');
+		INSERT INTO urls (id, source_id, url, kind, discovered_at, next_fetch_at, status, content_hash)
+		VALUES (17, 'synthetic', 'https://offline.invalid/hymn?edition=2', 'hymn', 0, 0, 'active', 'legacy-hash');
+		INSERT INTO hymns (id, url_id, title, opening_line, lyrics, assets_json, content_hash, parser_version, extracted_at, updated_at)
+		VALUES (29, 17, 'Đèn Sao', 'Ánh sáng qua đồi', 'Tiếng hát gọi mời', '[]', 'legacy-hash', 'test-v1', 1, 2);`)
 	h := fixtureHymn()
-	if err := s.UpsertHymn(ctx, h); err != nil {
-		t.Fatal(err)
-	}
 	exec(t, db, `UPDATE urls SET last_fetch_at = 100, last_success_at = 100,
 		next_fetch_at = 200, http_status = 200, etag = '"v2"';`)
 	exec(t, db, `UPDATE hymns SET opening_line = 'out-of-band fixture'`)
@@ -69,6 +69,9 @@ func TestReadOnlyVersionTwoBeforeAndAfterUpgrade(t *testing.T) {
 	before := oneHymn(t, r)
 	if before.LyricMode != config.LyricModeMetadataOnly || before.OpeningLine != "" || before.Lyrics != "" || len(before.Assets) != 0 {
 		t.Fatalf("v2 metadata-only read leaked excluded content: %+v", before)
+	}
+	if len(before.AssetHosts) != 0 {
+		t.Fatalf("v2 asset hosts = %v; want none", before.AssetHosts)
 	}
 	if got := integer(t, db, `PRAGMA user_version`); got != 2 {
 		t.Fatalf("read-only open changed schema to %d", got)

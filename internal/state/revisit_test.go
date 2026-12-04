@@ -361,7 +361,7 @@ func TestAdvanceOutdatedHymns(t *testing.T) {
 	saveHymn := func(source, url, version string, out FetchOutcome) {
 		t.Helper()
 		h := fixtureHymn()
-		h.SourceID, h.URL, h.ParserVersion = source, url, version
+		h.SourceID, h.URL, h.ParserVersion, h.Assets = source, url, version, nil
 		if err := s.SaveHymnFetch(ctx, h, out); err != nil {
 			t.Fatal(err)
 		}

@@ -1821,3 +1821,54 @@ func TestLiveSelectorChangeResumesAfterCap(t *testing.T) {
 	}
 	wantOutcome(t, path, OutcomeDone, OutcomeMaxRequests, OutcomeDone)
 }
+
+func TestSourceVersionWithoutAssetRulesMatchesExtractionVersion(t *testing.T) {
+	content := []config.Selector{{Kind: config.SelectTag, Name: "div"}}
+	exclude := []config.Selector{{Kind: config.SelectClass, Name: "share"}}
+	title := []config.SelectorPath{mustTitlePath(t, "h1 strong")}
+	src := LiveSource{Content: content, Exclude: exclude, Title: title}
+	if got, want := sourceVersion(src), extractionVersion(content, exclude, title); got != want {
+		t.Fatalf("sourceVersion = %q; want extractionVersion %q", got, want)
+	}
+}
+
+func TestSourceVersionTracksAssetRulesAndHosts(t *testing.T) {
+	content := []config.Selector{{Kind: config.SelectTag, Name: "div"}}
+	rule := func(pattern string) config.AssetRule {
+		return config.AssetRule{Type: config.AssetTypeImage, Tag: "img", URL: regexp.MustCompile(pattern)}
+	}
+	base := LiveSource{Content: content}
+	withRule := base
+	withRule.Assets = []config.AssetRule{rule(`^https://a\.example/`)}
+	withHost := withRule
+	withHost.AssetHosts = []string{"https://h1.example"}
+	withTwoHosts := withRule
+	withTwoHosts.AssetHosts = []string{"https://h1.example", "https://h2.example"}
+	cases := []struct {
+		name string
+		src  LiveSource
+	}{
+		{"no rules", base},
+		{"added rule", withRule},
+		{"changed regexp", func() LiveSource {
+			s := base
+			s.Assets = []config.AssetRule{rule(`^https://b\.example/`)}
+			return s
+		}()},
+		{"added host", withHost},
+		{"added second host", withTwoHosts},
+	}
+	seen := map[string]string{}
+	for _, tc := range cases {
+		v := sourceVersion(tc.src)
+		if again := sourceVersion(tc.src); again != v {
+			t.Fatalf("%s: sourceVersion not stable: %q then %q", tc.name, v, again)
+		}
+		for name, other := range seen {
+			if other == v {
+				t.Fatalf("%s and %s share version %q; want distinct", tc.name, name, v)
+			}
+		}
+		seen[tc.name] = v
+	}
+}
