@@ -1,6 +1,7 @@
 package crawl
 
 import (
+	"math"
 	"net/http"
 	"path/filepath"
 	"testing"
@@ -97,6 +98,24 @@ func TestDefaultJitterStaysWithinScaledCap(t *testing.T) {
 	for range 200 {
 		if j := f.opt.jitter(); j < 0 || j > 600*time.Millisecond {
 			t.Fatalf("jitter %v outside [0, 600ms]", j)
+		}
+	}
+}
+
+func TestDefaultJitterSurvivesHugeMinSpacing(t *testing.T) {
+	_, cfg, _, opt := offlineFixture(t, nil)
+	opt.jitter = nil
+	// MaxInt64/2 is the value where the old minSpacing*3 overflows negative.
+	for _, d := range []time.Duration{math.MaxInt64, math.MaxInt64 / 2} {
+		cfg.MinSpacing = d
+		f := testFetcher(t, testStore(t, filepath.Join(t.TempDir(), "state.sqlite")), "run", cfg, opt)
+		if f.maxJitter < 0 {
+			t.Fatalf("MinSpacing %v: maxJitter = %v, want >= 0", d, f.maxJitter)
+		}
+		for range 50 {
+			if j := f.opt.jitter(); j < 0 {
+				t.Fatalf("MinSpacing %v: jitter %v is negative", d, j)
+			}
 		}
 	}
 }
