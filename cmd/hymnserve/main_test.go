@@ -108,7 +108,7 @@ func TestMissingAndInvalidSnapshot(t *testing.T) {
 			idx.Close()
 			t.Fatalf("startup accepted invalid path %q", path)
 		}
-		h := web.New(idx)
+		h := web.New(idx, nil)
 		for target, want := range map[string]int{"/healthz": 200, "/readyz": 503, "/?q=duc+me": 503} {
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, target, nil))
@@ -120,7 +120,7 @@ func TestMissingAndInvalidSnapshot(t *testing.T) {
 }
 
 func TestServerBudgets(t *testing.T) {
-	s := newServer(web.New(nil))
+	s := newServer(web.New(nil, nil))
 	if s.ReadHeaderTimeout != 3*time.Second || s.ReadTimeout != 5*time.Second ||
 		s.WriteTimeout != 5*time.Second || s.IdleTimeout != 30*time.Second || s.MaxHeaderBytes != 8<<10 {
 		t.Fatal("missing expected HTTP server budgets")

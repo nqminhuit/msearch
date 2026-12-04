@@ -9,6 +9,7 @@ import (
 	"errors"
 	"html/template"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"net/url"
@@ -58,12 +59,16 @@ type handler struct {
 }
 
 // New serves one already-open immutable index, or reports unavailability if
-// index is nil. The caller owns the index and closes it after the server stops.
-func New(index *search.Index) http.Handler {
-	if index == nil {
-		return newHandler(nil, snapshot.Metadata{})
+// index is nil. A nil logger disables request logging. The caller owns the index and closes it after the server stops.
+func New(index *search.Index, logger *slog.Logger) http.Handler {
+	h := newHandler(nil, snapshot.Metadata{})
+	if index != nil {
+		h = newHandler(index.Search, index.Metadata())
 	}
-	return newHandler(index.Search, index.Metadata())
+	if logger == nil {
+		return h
+	}
+	return logRequests(logger, h)
 }
 
 func newHandler(find searchFunc, meta snapshot.Metadata) *handler {
@@ -197,6 +202,7 @@ func (h *handler) serveHTML(w http.ResponseWriter, r *http.Request, q search.Que
 		status = http.StatusServiceUnavailable
 		view.Notice = "Hiện không thể tìm kiếm. Vui lòng thử lại sau."
 	default:
+		requestLogFrom(r.Context()).setResults(len(page.Results))
 		view.Page = page
 		view.Searched = true
 		if page.Page > 1 {
@@ -332,6 +338,9 @@ func (h *handler) serveSearxng(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, msg, status)
 		return
 	}
+	rl := requestLogFrom(r.Context())
+	rl.setParams(first(params[paramQuery]), first(params[paramFormat]), optFirst(params[paramCats]))
+	rl.setPageno(loggedPageno(params[paramPageno]))
 	format := formatHTML
 	if f := params[paramFormat]; len(f) > 1 {
 		http.Error(w, "unsupported format", http.StatusBadRequest)
@@ -381,6 +390,7 @@ func (h *handler) serveSearxng(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusServiceUnavailable, errFailed)
 			return
 		}
+		rl.setResults(0)
 		writeJSON(w, http.StatusOK, body)
 		return
 	}
@@ -402,8 +412,36 @@ func (h *handler) serveSearxng(w http.ResponseWriter, r *http.Request) {
 			jsonError(w, http.StatusServiceUnavailable, errFailed)
 			return
 		}
+		rl.setResults(len(page.Results))
 		writeJSON(w, http.StatusOK, body)
 	}
+}
+
+func first(v []string) string {
+	if len(v) == 0 {
+		return ""
+	}
+	return v[0]
+}
+
+func optFirst(v []string) *string {
+	if len(v) == 0 {
+		return nil
+	}
+	return &v[0]
+}
+
+// loggedPageno returns the effective page for the log, or 0 when absent-but-invalid.
+func loggedPageno(v []string) int {
+	switch len(v) {
+	case 0:
+		return 1
+	case 1:
+		if page, ok := parsePageNumber(v[0]); ok {
+			return page
+		}
+	}
+	return 0
 }
 
 // searchParams merges body and URL parameters; body values win per key, as in SearXNG.
@@ -480,7 +518,11 @@ func assetRow(res search.Result) (link, content, category, imgSrc string) {
 		return res.URL, snippet, catImages, res.Asset.URL
 	}
 	parts := []string{"PDF"}
-	for _, p := range []string{res.Asset.Label, snippet} {
+	label := strings.TrimSpace(res.Asset.Label)
+	if strings.EqualFold(label, "PDF") || strings.EqualFold(label, "[PDF]") {
+		label = ""
+	}
+	for _, p := range []string{label, snippet} {
 		if p = strings.TrimSpace(p); p != "" {
 			parts = append(parts, p)
 		}

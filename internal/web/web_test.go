@@ -37,7 +37,7 @@ func wantStatus(t *testing.T, w *httptest.ResponseRecorder, status int) {
 }
 
 func TestRoutesWithoutIndex(t *testing.T) {
-	h := New(nil)
+	h := New(nil, nil)
 	for _, tt := range []struct {
 		path     string
 		status   int
@@ -223,7 +223,7 @@ func fixtureHandler(t *testing.T, extra ...func(sourceID, origin string) state.H
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reader.Close() })
-	return reader, New(reader)
+	return reader, New(reader, nil)
 }
 
 func TestFixtureToIndexToWeb(t *testing.T) {
@@ -732,7 +732,7 @@ func TestSearchJSONBackendOutcomes(t *testing.T) {
 		wantJSONError(t, get(h, searchDucJSON), http.StatusGatewayTimeout)
 	})
 	t.Run("nil index", func(t *testing.T) {
-		wantJSONError(t, get(New(nil), searchXJSON), http.StatusServiceUnavailable)
+		wantJSONError(t, get(New(nil, nil), searchXJSON), http.StatusServiceUnavailable)
 	})
 }
 
@@ -1034,7 +1034,7 @@ func textDriveHandler(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { reader.Close() })
-	return New(reader)
+	return New(reader, nil)
 }
 
 // The Drive PDF URL has no .pdf suffix, so collect must keep it through mentionsPDF.
@@ -1117,4 +1117,41 @@ func collect(images, general []agentResult) []candidate {
 		}
 	}
 	return out
+}
+
+func TestAssetRowPDFLabels(t *testing.T) {
+	const (
+		pdfURL    = "https://dieuca.example/files/a.pdf"
+		snippet   = "Lời ca"
+		pdfPrefix = "PDF · "
+	)
+	for _, tt := range []struct{ label, want string }{
+		{"PDF", pdfPrefix + snippet},
+		{"[pdf]", pdfPrefix + snippet},
+		{" [PDF] ", pdfPrefix + snippet},
+		{"", pdfPrefix + snippet},
+		{"Bản Đàn", pdfPrefix + "Bản Đàn · " + snippet},
+	} {
+		res := search.Result{
+			Snippet: []search.SnippetPart{{Text: snippet}},
+			Asset:   &search.Asset{URL: pdfURL, Label: tt.label, Type: config.AssetTypePDF},
+		}
+		link, content, category, imgSrc := assetRow(res)
+		if link != pdfURL || content != tt.want || category != catGeneral || imgSrc != "" {
+			t.Errorf("label %q: got (%q, %q, %q, %q), want (%q, %q, %q, \"\")", tt.label, link, content, category, imgSrc, pdfURL, tt.want, catGeneral)
+		}
+	}
+}
+
+func TestAssetRowImageUnchanged(t *testing.T) {
+	const imgURL = "https://dieuca.example/sheets/a-1.jpg"
+	res := search.Result{
+		URL:     "https://dieuca.example/hymns/a",
+		Snippet: []search.SnippetPart{{Text: "Lời ca"}},
+		Asset:   &search.Asset{URL: imgURL, Label: "PDF", Type: config.AssetTypeImage},
+	}
+	link, content, category, imgSrc := assetRow(res)
+	if link != res.URL || content != "Lời ca" || category != catImages || imgSrc != imgURL {
+		t.Errorf("got (%q, %q, %q, %q), want (%q, %q, %q, %q)", link, content, category, imgSrc, res.URL, "Lời ca", catImages, imgURL)
+	}
 }
