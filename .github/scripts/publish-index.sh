@@ -14,18 +14,25 @@ esac
 # hymnindex never overwrites, so always build into a fresh directory.
 out="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/index.XXXXXX")"
 
-line=$(./bin/hymnindex -state "$STATE_DIR/state.sqlite" -out "$out/search.sqlite" | grep '^documents=' | tail -n 1 || true)
-echo "$line"
+status=0
+output=$(./bin/hymnindex -state "$STATE_DIR/state.sqlite" -out "$out/search.sqlite" 2>&1) || status=$?
+printf '%s\n' "$output"
+if [ "$status" -ne 0 ]; then
+  # An empty state is expected early in a first crawl; any other failure is real.
+  if [ "$INDEX_KIND" = partial ] && grep -Fq 'no active hymns' <<<"$output"; then
+    echo "::notice::no documents yet; not publishing a partial index"
+    exit 0
+  fi
+  echo "::error::hymnindex failed (exit $status)"
+  exit 1
+fi
+line=$(grep '^documents=' <<<"$output" | tail -n 1 || true)
 documents=$(sed -n 's/.*documents=\([0-9]*\).*/\1/p' <<<"$line")
 content_id=$(sed -n 's/.*content_id=\([^ ]*\).*/\1/p' <<<"$line")
 sha=$(sed -n 's/.*sha256=\([^ ]*\).*/\1/p' <<<"$line")
 
-if [ -z "$documents" ] || [ "$documents" -eq 0 ] || [ -z "$content_id" ]; then
-  if [ "$INDEX_KIND" = partial ]; then
-    echo "::notice::no documents yet; not publishing a partial index"
-    exit 0
-  fi
-  echo "::error::refusing to publish an index with no documents"
+if [ -z "$documents" ] || [ "$documents" -eq 0 ] || [ -z "$content_id" ] || [ -z "$sha" ]; then
+  echo "::error::hymnindex succeeded but reported no usable documents line"
   exit 1
 fi
 
