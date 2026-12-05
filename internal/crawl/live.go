@@ -65,6 +65,7 @@ type LiveSource struct {
 	Title            []config.SelectorPath
 	Assets           []config.AssetRule
 	AssetHosts       []string
+	MaxPages         int // most hymn URLs kept in state; 0 means no cap
 }
 
 type LiveConfig struct {
@@ -84,6 +85,7 @@ type LiveSummary struct {
 	Fallbacks      int64 // hymns extracted with the body fallback
 	Queued         int64 // newly queued URLs
 	Skipped        int64 // discovered links not queued
+	Capped         int64 // new hymn links not queued because max_pages was reached
 	NotModified    int64 // 304 responses for hymns
 	Unchanged      int64 // hymns not fetched: feed/sitemap time not newer than the last fetch
 	Advanced       int64 // hymns made due early by a newer feed/sitemap hint
@@ -102,6 +104,9 @@ type liveSource struct {
 	stopped       bool
 	stopReason    string
 	noResponse    int
+	hymnURLs      int64 // hymn URLs in state, counted once per run when MaxPages > 0
+	hymnsCounted  bool
+	capLogged     bool
 }
 
 type liveRun struct {
@@ -168,7 +173,7 @@ func runLive(ctx context.Context, store *state.Store, cfg LiveConfig, logger *sl
 		msg += "; rerun with the same -state to resume"
 	}
 	logger.Info(msg, "run", runID, "outcome", outcome, "fetched", r.sum.Fetched, "saved", r.sum.Saved,
-		"parser_failures", r.sum.ParserFailures, "fallbacks", r.sum.Fallbacks, "queued", r.sum.Queued, "skipped", r.sum.Skipped,
+		"parser_failures", r.sum.ParserFailures, "fallbacks", r.sum.Fallbacks, "queued", r.sum.Queued, "skipped", r.sum.Skipped, "capped", r.sum.Capped,
 		"not_modified", r.sum.NotModified, "unchanged", r.sum.Unchanged, "advanced", r.sum.Advanced, "outdated", r.sum.Outdated)
 	return r.sum, errors.Join(runErr, finishErr)
 }
@@ -370,6 +375,24 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 	if readErr != nil && !errors.Is(readErr, sql.ErrNoRows) {
 		return 0, readErr
 	}
+	isNew := errors.Is(readErr, sql.ErrNoRows)
+	if isNew && kind == state.URLKindHymn && s.MaxPages > 0 {
+		if !s.hymnsCounted {
+			n, err := r.store.CountURLs(ctx, s.ID, state.URLKindHymn)
+			if err != nil {
+				return 0, err
+			}
+			s.hymnURLs, s.hymnsCounted = n, true
+		}
+		if s.hymnURLs >= int64(s.MaxPages) {
+			r.sum.Capped++
+			if !s.capLogged {
+				s.capLogged = true
+				r.logger.Info("max_pages reached; new hymn links skipped", "source", s.ID, "max_pages", s.MaxPages)
+			}
+			return 0, nil
+		}
+	}
 	seed := state.URLSeed{SourceID: s.ID, URL: link, Kind: kind, DiscoveredAt: now, NextFetchAt: now}
 	if kind == state.URLKindHymn && !updated.IsZero() && !updated.After(now.Add(time.Hour)) {
 		// Rounding up keeps a sub-second edit newer than a fetch in the same second.
@@ -384,8 +407,11 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 	if err != nil {
 		return 0, err
 	}
-	if errors.Is(readErr, sql.ErrNoRows) {
+	if isNew {
 		r.sum.Queued++
+		if kind == state.URLKindHymn && s.hymnsCounted {
+			s.hymnURLs++
+		}
 	}
 	if kind == state.URLKindHymn && readErr == nil && r.hintNewer(prev, seed.ListedUpdatedAt, now) {
 		if err := r.store.DeferURL(ctx, id, now); err != nil {

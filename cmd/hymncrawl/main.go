@@ -117,9 +117,9 @@ func runWeb(ctx context.Context, cfg config.Config, statePath string, maxRequest
 		live.Sources = append(live.Sources, crawl.LiveSource{
 			ID: src.ID, Origin: src.Origin, LyricMode: src.LyricMode, ConfigHash: hash,
 			Seeds: src.Seeds, SitemapURLs: src.SitemapURLs, RobotsSitemaps: src.Sitemaps == config.SitemapsRobots,
-			Rules:   sources.LinkRules{Follow: src.Follow, Pages: src.Pages},
+			Rules:   sources.LinkRules{Follow: src.Follow, Pages: src.Pages, Skip: src.Skip},
 			Content: src.Content, Exclude: src.Exclude, Title: src.Title,
-			Assets: src.Assets, AssetHosts: src.AssetHosts,
+			Assets: src.Assets, AssetHosts: src.AssetHosts, MaxPages: src.MaxPages,
 		})
 	}
 	if len(agentIDs) > 0 {

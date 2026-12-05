@@ -38,6 +38,21 @@
         {"type": "pdf", "tag": "a", "within": [".post-body"], "url": "^https://drive\\.google\\.com/file/d/[A-Za-z0-9_-]+/view", "drive": true},
         {"type": "pdf", "tag": "iframe", "within": [".post-body .pdf-container"], "url": "^https://drive\\.google\\.com/file/d/[A-Za-z0-9_-]+/preview", "drive": true}
       ]
+    },
+    {
+      "id": "thanhcaviet",
+      "origin": "https://thanhcaviet.com",
+      "lyric_mode": "text",
+      "user_agent": "msearch/0.1",
+      "sitemap_urls": ["https://thanhcaviet.com/sitemap_index.xml"],
+      "max_pages": 2000,
+      "pages": "^/[a-z0-9]+(-[a-z0-9]+)*/$",
+      "skip": "^/(lien-he|gioi-thieu|trang-mau(-[0-9]+)?|tai-sheet|download-pdf-file|sheet-thanh-ca|tac-gia|the-loai|gui-yeu-cau-sheet|huong-dan-tai-sheet|cau-hoi-thuong-gap|dieu-khoan-su-dung|dmca|chinh-sach-bao-mat(-[0-9]+)?)/",
+      "content": [".tcv-song-opening", ".tcv-song-facts"],
+      "title": [".tcv-song-heading h1"],
+      "assets": [
+        {"type": "image", "tag": "img", "within": [".tcv-score-pages"], "url": "^https://thanhcaviet\\.com/wp-content/uploads/[0-9]{4}/[0-9]{2}/[^/?#]+\\.(jpe?g|png|webp)$"}
+      ]
     }
   ]
 }

@@ -87,10 +87,14 @@ type Source struct {
 	// same-origin link's RequestURI (escaped path plus "?query" when present,
 	// no scheme or host, fragments and tracking parameters stripped), for
 	// example "/theloai/thanh-ca?p=2". Patterns should anchor themselves.
-	Follow  *regexp.Regexp `json:"follow,omitempty"`
-	Pages   *regexp.Regexp `json:"pages,omitempty"`
-	Content []Selector     `json:"content,omitempty"`
-	Exclude []Selector     `json:"exclude,omitempty"`
+	Follow *regexp.Regexp `json:"follow,omitempty"`
+	Pages  *regexp.Regexp `json:"pages,omitempty"`
+	// Skip drops matching links: neither a page nor a listing.
+	Skip *regexp.Regexp `json:"skip,omitempty"`
+	// MaxPages caps the hymn URLs kept in state; 0 means no cap.
+	MaxPages int        `json:"max_pages,omitempty"`
+	Content  []Selector `json:"content,omitempty"`
+	Exclude  []Selector `json:"exclude,omitempty"`
 	// Title rules are tried in order before the default h1/<title>.
 	Title []SelectorPath `json:"title,omitempty"`
 	// Assets select sheet links per hymn page; AssetHosts are the extra HTTPS
@@ -131,6 +135,8 @@ const (
 	// MaxAssetRules caps the asset rules of a source; MaxAssetHosts its asset hosts.
 	MaxAssetRules = 8
 	MaxAssetHosts = 8
+	// MaxMaxPages is the largest allowed max_pages.
+	MaxMaxPages = 1000000
 )
 
 var (
@@ -155,9 +161,9 @@ func (src Source) validateSynthetic() error {
 		return errors.New(`lyric_mode must be "synthetic" or "metadata-only"`)
 	}
 	if src.UserAgent != "" || len(src.Seeds) > 0 || src.Sitemaps != "" || len(src.SitemapURLs) > 0 || src.Follow != nil ||
-		src.Pages != nil || len(src.Content) > 0 || len(src.Exclude) > 0 || len(src.Title) > 0 ||
+		src.Pages != nil || src.Skip != nil || src.MaxPages != 0 || len(src.Content) > 0 || len(src.Exclude) > 0 || len(src.Title) > 0 ||
 		len(src.Assets) > 0 || len(src.AssetHosts) > 0 {
-		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, sitemap_urls, follow, pages, content, exclude, title, assets or asset_hosts")
+		return errors.New("synthetic source must not set user_agent, seeds, sitemaps, sitemap_urls, follow, pages, skip, max_pages, content, exclude, title, assets or asset_hosts")
 	}
 	return nil
 }
@@ -200,10 +206,13 @@ func (src Source) validateWeb() error {
 	if src.Pages == nil {
 		return errors.New("pages is required")
 	}
-	for name, re := range map[string]*regexp.Regexp{"pages": src.Pages, "follow": src.Follow} {
+	for name, re := range map[string]*regexp.Regexp{"pages": src.Pages, "follow": src.Follow, "skip": src.Skip} {
 		if re != nil && (re.String() == "" || len(re.String()) > maxPatternBytes) {
 			return fmt.Errorf("%s must be 1 to %d bytes", name, maxPatternBytes)
 		}
+	}
+	if src.MaxPages < 0 || src.MaxPages > MaxMaxPages {
+		return fmt.Errorf("max_pages must be 1 to %d", MaxMaxPages)
 	}
 	for name, list := range map[string][]Selector{"content": src.Content, "exclude": src.Exclude} {
 		if err := validSelectors(name, list); err != nil {
@@ -419,7 +428,8 @@ func Load(r io.Reader) (Config, error) {
 
 func decodeSource(raw json.RawMessage) (Source, error) {
 	var src Source
-	var userAgent, sitemaps, follow, pages *string
+	var userAgent, sitemaps, follow, pages, skip *string
+	var maxPages *int
 	var seeds, sitemapURLs, content, exclude, title, assetHosts *[]string
 	var assets *[]json.RawMessage
 	err := decodeObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
@@ -432,6 +442,8 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 		"sitemap_urls": &sitemapURLs,
 		"follow":       &follow,
 		"pages":        &pages,
+		"skip":         &skip,
+		"max_pages":    &maxPages,
 		"content":      &content,
 		"exclude":      &exclude,
 		"title":        &title,
@@ -447,10 +459,13 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 	if err := json.Unmarshal(raw, &present); err != nil {
 		return Source{}, err
 	}
-	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "content", "exclude", "title", "assets", "asset_hosts"} {
+	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "skip", "max_pages", "content", "exclude", "title", "assets", "asset_hosts"} {
 		if v, ok := present[name]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			return Source{}, fmt.Errorf("field %q must not be null", name)
 		}
+	}
+	if maxPages != nil && *maxPages == 0 {
+		return Source{}, fmt.Errorf("max_pages must be 1 to %d", MaxMaxPages)
 	}
 	if userAgent != nil {
 		src.UserAgent = *userAgent
@@ -468,7 +483,7 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 		name string
 		in   *string
 		out  **regexp.Regexp
-	}{{"follow", follow, &src.Follow}, {"pages", pages, &src.Pages}} {
+	}{{"follow", follow, &src.Follow}, {"pages", pages, &src.Pages}, {"skip", skip, &src.Skip}} {
 		if p.in == nil {
 			continue
 		}
@@ -477,6 +492,9 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 			return Source{}, fmt.Errorf("field %q: %w", p.name, err)
 		}
 		*p.out = re
+	}
+	if maxPages != nil {
+		src.MaxPages = *maxPages
 	}
 	for _, p := range []struct {
 		name string

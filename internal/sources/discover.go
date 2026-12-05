@@ -49,6 +49,7 @@ type XMLDiscovery struct {
 type LinkRules struct {
 	Follow *regexp.Regexp // listing/navigation pages to crawl for more links; nil follows nothing
 	Pages  *regexp.Regexp // content pages to extract; nil matches nothing
+	Skip   *regexp.Regexp // links that are neither pages nor listings; checked first
 }
 
 type LinkClass int
@@ -61,8 +62,8 @@ const (
 
 // Classify matches the regexps (MatchString, unanchored) against the link's
 // RequestURI: escaped path plus "?query" when present, e.g. "/theloai/x?p=2".
-// Callers pass only same-origin links. Pages wins over Follow; nil matches nothing.
-// An unparseable link is LinkNone.
+// Callers pass only same-origin links. Skip wins over Pages, Pages over Follow;
+// nil matches nothing. An unparseable link is LinkNone.
 func (r LinkRules) Classify(link string) LinkClass {
 	u, err := url.Parse(link)
 	if err != nil {
@@ -70,6 +71,8 @@ func (r LinkRules) Classify(link string) LinkClass {
 	}
 	target := u.RequestURI()
 	switch {
+	case r.Skip != nil && r.Skip.MatchString(target):
+		return LinkNone
 	case r.Pages != nil && r.Pages.MatchString(target):
 		return LinkPage
 	case r.Follow != nil && r.Follow.MatchString(target):

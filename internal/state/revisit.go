@@ -396,3 +396,13 @@ func validValidators(etag, modified string) bool {
 	return len(etag) <= max && len(modified) <= max &&
 		httpguts.ValidHeaderFieldValue(etag) && httpguts.ValidHeaderFieldValue(modified)
 }
+
+// CountURLs returns how many URLs a source holds of one kind.
+func (s *Store) CountURLs(ctx context.Context, sourceID, kind string) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM urls WHERE source_id = ? AND kind = ?`, sourceID, kind).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("state: count URLs: %w", err)
+	}
+	return n, nil
+}
