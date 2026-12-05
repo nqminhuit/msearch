@@ -17,6 +17,10 @@
     {
       "name": "T23",
       "start": "Read docs/handoff/T23.md first, then plan and implement the ticket it describes. Report STATUS lines to msearch-conductor."
+    },
+    {
+      "name": "T24",
+      "start": "Read docs/handoff/T24.md first, then plan and implement the ticket it describes. Report STATUS lines to msearch-conductor."
     }
   ]
 }
