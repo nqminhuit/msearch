@@ -19,6 +19,10 @@ const (
 	thanhcavietSitemapURL = "https://thanhcaviet.com/sitemap_index.xml"
 	thanhcavietMaxPages   = 2000
 	thanhcavietScoreURL   = "https://thanhcaviet.com/wp-content/uploads/2026/10/den-voi-long-chua-thuong-xot-2.jpg"
+	thanhcaID             = "thanhcaidvn"
+	thanhcaOrigin         = "https://thanhca.id.vn"
+	thanhcaSitemapURL     = "https://thanhca.id.vn/sitemap.xml"
+	thanhcaMaxPages       = 2000
 )
 
 func TestRealSourcesConfig(t *testing.T) {
@@ -26,17 +30,20 @@ func TestRealSourcesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Sources) != 3 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID || cfg.Sources[2].ID != thanhcavietID {
-		t.Fatalf("sources = %+v, want [%s, %s, %s]", cfg.Sources, truongcaID, dieucaID, thanhcavietID)
+	if len(cfg.Sources) != 4 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID || cfg.Sources[2].ID != thanhcavietID || cfg.Sources[3].ID != thanhcaID {
+		t.Fatalf("sources = %+v, want [%s, %s, %s, %s]", cfg.Sources, truongcaID, dieucaID, thanhcavietID, thanhcaID)
 	}
-	tc, dc, th := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2]
-	for _, src := range []config.Source{tc, dc, th} {
+	tc, dc, th, tv := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2], cfg.Sources[3]
+	for _, src := range []config.Source{tc, dc, th, tv} {
 		if src.LyricMode != config.LyricModeText || src.UserAgent != realUserAgent {
 			t.Fatalf("source %s: lyric mode %q, user agent %q", src.ID, src.LyricMode, src.UserAgent)
 		}
 	}
-	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin {
-		t.Fatalf("origins = %q, %q, %q", tc.Origin, dc.Origin, th.Origin)
+	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin || tv.Origin != thanhcaOrigin {
+		t.Fatalf("origins = %q, %q, %q, %q", tc.Origin, dc.Origin, th.Origin, tv.Origin)
+	}
+	if len(tv.SitemapURLs) != 1 || tv.SitemapURLs[0] != thanhcaSitemapURL || tv.MaxPages != thanhcaMaxPages || !tv.JSONLD {
+		t.Fatalf("thanhcaidvn sitemap_urls = %v, max_pages = %d, json_ld = %v", tv.SitemapURLs, tv.MaxPages, tv.JSONLD)
 	}
 	for _, src := range []config.Source{tc, dc} {
 		if src.Skip != nil || src.MaxPages != 0 {
@@ -156,6 +163,20 @@ func TestRealSourcesConfig(t *testing.T) {
 	for _, c := range thanhcavietCases {
 		if got := linkRules(th).Classify(thanhcavietOrigin + c.path); got != c.want {
 			t.Errorf("thanhcaviet %s classified as %v, want %v", c.path, got, c.want)
+		}
+	}
+
+	thanhcaCases := []struct {
+		path string
+		want LinkClass
+	}{
+		{"/bai-hat/chua-chan-nuoi-toi-x", LinkPage},
+		{"/tac-gia/x", LinkNone},
+		{"/sitemaps/thanhca/1", LinkNone},
+	}
+	for _, c := range thanhcaCases {
+		if got := linkRules(tv).Classify(thanhcaOrigin + c.path); got != c.want {
+			t.Errorf("thanhcaidvn %s classified as %v, want %v", c.path, got, c.want)
 		}
 	}
 }

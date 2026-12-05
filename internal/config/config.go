@@ -20,13 +20,15 @@ const SyntheticSourceID = "synthetic"
 const (
 	AssetTypePDF   = "pdf"
 	AssetTypeImage = "image"
+	// AssetTagJSONLD takes asset URLs from the page's JSON-LD instead of an HTML tag.
+	AssetTagJSONLD = "json-ld"
 	DriveOrigin    = "https://drive.google.com"
 )
 
 // AssetRule selects PDF or image sheet links from a page.
 type AssetRule struct {
 	Type   string // AssetTypePDF or AssetTypeImage
-	Tag    string // a, img or iframe
+	Tag    string // a, img, iframe or json-ld (needs Source.JSONLD)
 	Within []SelectorPath
 	URL    *regexp.Regexp
 	Drive  bool // rewrite a Drive file link to a direct download
@@ -101,6 +103,8 @@ type Source struct {
 	// origins those links may point to.
 	Assets     []AssetRule `json:"assets,omitempty"`
 	AssetHosts []string    `json:"asset_hosts,omitempty"`
+	// JSONLD reads lyrics and asset links from the page's JSON-LD MusicComposition.
+	JSONLD bool `json:"json_ld,omitempty"`
 }
 
 type assetRuleJSON struct {
@@ -226,6 +230,9 @@ func (src Source) validateWeb() error {
 }
 
 func (src Source) validateAssets() error {
+	if src.JSONLD && src.LyricMode != LyricModeText {
+		return errors.New(`json_ld requires lyric_mode "text"`)
+	}
 	if len(src.Assets) > 0 && src.LyricMode != LyricModeText {
 		return errors.New(`assets require lyric_mode "text"`)
 	}
@@ -243,19 +250,22 @@ func (src Source) validateAssets() error {
 		hosts[h] = true
 	}
 	for i, r := range src.Assets {
-		if err := r.validate(hosts[DriveOrigin]); err != nil {
+		if err := r.validate(hosts[DriveOrigin], src.JSONLD); err != nil {
 			return fmt.Errorf("assets[%d]: %w", i, err)
 		}
 	}
 	return nil
 }
 
-func (r AssetRule) validate(driveAllowed bool) error {
+func (r AssetRule) validate(driveAllowed, jsonLD bool) error {
 	if r.Type != AssetTypePDF && r.Type != AssetTypeImage {
 		return fmt.Errorf("type must be %q or %q", AssetTypePDF, AssetTypeImage)
 	}
-	if r.Tag != "a" && r.Tag != "img" && r.Tag != "iframe" {
-		return errors.New(`tag must be "a", "img" or "iframe"`)
+	if r.Tag != "a" && r.Tag != "img" && r.Tag != "iframe" && r.Tag != AssetTagJSONLD {
+		return errors.New(`tag must be "a", "img", "iframe" or "json-ld"`)
+	}
+	if r.Tag == AssetTagJSONLD && (!jsonLD || len(r.Within) > 0) {
+		return errors.New(`tag "json-ld" requires json_ld: true and no within`)
 	}
 	if r.URL == nil || r.URL.String() == "" || len(r.URL.String()) > maxPatternBytes {
 		return fmt.Errorf("url must be 1 to %d bytes", maxPatternBytes)
@@ -449,6 +459,7 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 		"title":        &title,
 		"assets":       &assets,
 		"asset_hosts":  &assetHosts,
+		"json_ld":      &src.JSONLD,
 	})
 	if err != nil {
 		return Source{}, err

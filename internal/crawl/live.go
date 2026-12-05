@@ -66,6 +66,7 @@ type LiveSource struct {
 	Assets           []config.AssetRule
 	AssetHosts       []string
 	MaxPages         int // most hymn URLs kept in state; 0 means no cap
+	JSONLD           bool
 }
 
 type LiveConfig struct {
@@ -186,10 +187,18 @@ func extractionVersion(content, exclude []config.Selector, title []config.Select
 
 // sourceVersion extends extractionVersion with the asset rules and hosts, only when rules exist.
 func sourceVersion(src LiveSource) string {
+	in := textVersionInput(src.Content, src.Exclude, src.Title)
+	// Appended only when set so existing sources keep their stored versions.
+	suffix := ""
+	if src.JSONLD {
+		suffix = "|jsonld"
+	}
 	if len(src.Assets) == 0 {
+		if src.JSONLD {
+			return versionHash(in + suffix)
+		}
 		return extractionVersion(src.Content, src.Exclude, src.Title)
 	}
-	in := textVersionInput(src.Content, src.Exclude, src.Title)
 	for _, a := range src.Assets {
 		within := make([]string, len(a.Within))
 		for i, w := range a.Within {
@@ -197,7 +206,7 @@ func sourceVersion(src LiveSource) string {
 		}
 		in += fmt.Sprint("|asset|", a.Type, "|", a.Tag, "|", strings.Join(within, ","), "|", a.URL.String(), "|", a.Drive)
 	}
-	return versionHash(in + "|hosts|" + strings.Join(src.AssetHosts, ","))
+	return versionHash(in + "|hosts|" + strings.Join(src.AssetHosts, ",") + suffix)
 }
 
 func textVersionInput(content, exclude []config.Selector, title []config.SelectorPath) string {
@@ -691,7 +700,7 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 		return parserFailure(id, err)
 	}
 	page, err := extract.ExtractAll(rd, extract.Rules{Content: s.Content, Exclude: s.Exclude, Title: s.Title,
-		Assets: s.Assets, AssetHosts: s.AssetHosts, Base: base})
+		Assets: s.Assets, AssetHosts: s.AssetHosts, Base: base, JSONLD: s.JSONLD})
 	if err != nil {
 		return parserFailure(id, err)
 	}

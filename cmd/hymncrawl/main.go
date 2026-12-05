@@ -119,7 +119,7 @@ func runWeb(ctx context.Context, cfg config.Config, statePath string, maxRequest
 			Seeds: src.Seeds, SitemapURLs: src.SitemapURLs, RobotsSitemaps: src.Sitemaps == config.SitemapsRobots,
 			Rules:   sources.LinkRules{Follow: src.Follow, Pages: src.Pages, Skip: src.Skip},
 			Content: src.Content, Exclude: src.Exclude, Title: src.Title,
-			Assets: src.Assets, AssetHosts: src.AssetHosts, MaxPages: src.MaxPages,
+			Assets: src.Assets, AssetHosts: src.AssetHosts, MaxPages: src.MaxPages, JSONLD: src.JSONLD,
 		})
 	}
 	if len(agentIDs) > 0 {

@@ -1,0 +1,27 @@
+# Block aggressive AI scrapers and abusive SEO bots from eating daily bandwidth and quota
+User-agent: Bytespider
+User-agent: ByteDance
+User-agent: GPTBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: anthropic-ai
+User-agent: CCBot
+User-agent: AhrefsBot
+User-agent: SemrushBot
+User-agent: MJ12bot
+User-agent: DotBot
+User-agent: PetalBot
+User-agent: DataForSeoBot
+Disallow: /
+
+# Standard Web & Search Engine Crawlers (Googlebot, Bingbot, etc.)
+User-agent: *
+Allow: /
+Crawl-delay: 2
+
+# Sitemap location
+Sitemap: https://thanhca.id.vn/sitemap.xml
+
+# Admin and API endpoints - prevent indexing
+Disallow: /admin/
+Disallow: /api/

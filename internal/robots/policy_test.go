@@ -259,3 +259,51 @@ func TestWildcardWorkExhaustionDenies(t *testing.T) {
 		t.Error("allowed after exhausting wildcard scan budget")
 	}
 }
+
+func TestNonIdentifierUserAgentTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, product string
+		allowed, disallowed []string
+	}{
+		{"unmatched token opens its own group",
+			"User-agent: MJ12bot\nDisallow: /\nUser-agent: *\nAllow: /\n", "MSearch",
+			[]string{"/x"}, nil},
+		{"rules do not leak into the previous group",
+			"User-agent: *\nDisallow: /a\nUser-agent: MJ12bot\nDisallow: /\n", "MSearch",
+			[]string{"/b"}, []string{"/a"}},
+		{"leading identifier with version suffix matches",
+			"User-agent: msearch/0.1\nDisallow: /private\nUser-agent: *\nDisallow: /\n", "MSearch",
+			[]string{"/other"}, []string{"/private/x"}},
+		{"case-insensitive leading identifier matches",
+			"User-agent: MSearch/2\nDisallow: /x\n", "MSearch",
+			nil, []string{"/x"}},
+		{"digit directly after the identifier does not match",
+			"User-agent: msearch2\nDisallow: /\n", "MSearch",
+			[]string{"/x"}, nil},
+		{"digit in version-like suffix does not match",
+			"User-agent: msearch1.0\nDisallow: /\n", "MSearch",
+			[]string{"/x"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parse(t, []byte(tc.body), tc.product)
+			checkTargets(t, p, tc.allowed, true)
+			checkTargets(t, p, tc.disallowed, false)
+		})
+	}
+}
+
+func TestNonIdentifierUserAgentStillRejectsInvalidDirectives(t *testing.T) {
+	// Rule paths are validated only for groups that apply to us, as on master.
+	for name, body := range map[string]string{
+		"missing colon": "User-agent: MJ12bot\nDisallow /x\n",
+		"non-path":      "User-agent: MJ12bot\nUser-agent: *\nDisallow: a/b\n",
+		"broken escape": "User-agent: MJ12bot\nUser-agent: *\nDisallow: /%2g\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, err := robots.Parse([]byte(body), "MSearch")
+			if p != nil || err == nil {
+				t.Fatalf("accepted invalid directive (err = %v)", err)
+			}
+		})
+	}
+}
