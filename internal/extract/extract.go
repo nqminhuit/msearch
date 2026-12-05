@@ -45,6 +45,8 @@ type Rules struct {
 	Assets           []config.AssetRule
 	AssetHosts       []string
 	Base             *url.URL // the page's final URL, for resolving links and the source origin
+	// JSONLD reads lyrics and "json-ld" asset rules from the page's MusicComposition JSON-LD.
+	JSONLD bool
 }
 
 const (
@@ -78,7 +80,14 @@ func ExtractAll(r io.Reader, rules Rules) (Page, error) {
 	if err != nil {
 		return Page{}, err
 	}
-	page.Assets = extractAssets(doc, rules, skipped)
+	var comp map[string]any
+	if rules.JSONLD {
+		comp = findMusicComposition(doc)
+		if text := compositionText(comp); text != "" {
+			page.Text, page.Fallback = text, false
+		}
+	}
+	page.Assets = extractAssets(doc, rules, skipped, comp)
 	return page, nil
 }
 
@@ -354,8 +363,8 @@ func displayText(root *html.Node, skipped func(*html.Node) bool) string {
 }
 
 // extractAssets walks the document once and returns up to snapshot.MaxAssets
-// links in document order. The first matching rule wins for each element.
-func extractAssets(doc *html.Node, rules Rules, skipped func(*html.Node) bool) []state.Asset {
+// links in document order, then the JSON-LD ones. The first matching rule wins for each candidate.
+func extractAssets(doc *html.Node, rules Rules, skipped func(*html.Node) bool, comp map[string]any) []state.Asset {
 	if len(rules.Assets) == 0 || rules.Base == nil {
 		return nil
 	}
@@ -388,6 +397,25 @@ func extractAssets(doc *html.Node, rules Rules, skipped func(*html.Node) bool) [
 		}
 	}
 	walk(doc)
+	for _, c := range jsonLDAssetCandidates(comp) {
+		for _, rule := range rules.Assets {
+			if len(assets) >= snapshot.MaxAssets {
+				return assets
+			}
+			if rule.Tag != config.AssetTagJSONLD {
+				continue
+			}
+			link, ok := resolveAssetURL(c.url, rule, rules, origin)
+			if !ok {
+				continue
+			}
+			if !seen[link] {
+				seen[link] = true
+				assets = append(assets, state.Asset{URL: link, Label: clampLabel(strings.Join(strings.FieldsFunc(c.label, unicode.IsSpace), " ")), Type: rule.Type})
+			}
+			break
+		}
+	}
 	return assets
 }
 
@@ -404,6 +432,11 @@ func assetLink(n *html.Node, rule config.AssetRule, rules Rules, origin string) 
 	if strings.TrimSpace(val) == "" || !withinAny(n, rule.Within) {
 		return "", false
 	}
+	return resolveAssetURL(val, rule, rules, origin)
+}
+
+// resolveAssetURL resolves val against the page, applies the rule's pattern and drive rewrite, and checks the allowlist.
+func resolveAssetURL(val string, rule config.AssetRule, rules Rules, origin string) (string, bool) {
 	ref, err := url.Parse(strings.TrimSpace(val))
 	if err != nil {
 		return "", false
@@ -451,6 +484,10 @@ func assetLabel(n *html.Node, skipped func(*html.Node) bool) string {
 		alt, _ := attr(n, "alt")
 		label = strings.Join(strings.FieldsFunc(alt, unicode.IsSpace), " ")
 	}
+	return clampLabel(label)
+}
+
+func clampLabel(label string) string {
 	if utf8.RuneCountInString(label) > maxLabelRunes {
 		label = string([]rune(label)[:maxLabelRunes])
 	}

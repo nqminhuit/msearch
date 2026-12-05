@@ -162,14 +162,16 @@ func Parse(body []byte, productToken string) (*Policy, error) {
 		key = strings.ToLower(key)
 		switch key {
 		case "user-agent":
-			if value != "*" && !identifier(value) {
+			if value == "" {
 				return nil, fmt.Errorf("robots: invalid user-agent at line %d", lineNumber)
 			}
 			if hasRule {
 				finishGroup()
 			}
 			started = true
-			if strings.EqualFold(value, productToken) {
+			// Real files carry tokens like "MJ12bot" or "Foo/1.0": they open a group
+			// but only match us by their leading identifier run ("msearch/0.1").
+			if strings.EqualFold(leadingIdentifier(value), productToken) {
 				kind = exact
 			} else if value == "*" && kind == unmatched {
 				kind = wildcard
@@ -231,6 +233,19 @@ func identifier(s string) bool {
 		}
 	}
 	return s != ""
+}
+
+// leadingIdentifier returns the identifier run before a non-identifier suffix
+// such as "/0.1"; a digit right after the run ("msearch2") is a different token.
+func leadingIdentifier(s string) string {
+	i := 0
+	for i < len(s) && (letter(s[i]) || s[i] == '-' || s[i] == '_') {
+		i++
+	}
+	if i < len(s) && digit(s[i]) {
+		return ""
+	}
+	return s[:i]
 }
 
 func directiveName(s string) bool {

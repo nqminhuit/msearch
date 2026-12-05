@@ -54,6 +54,22 @@
       "assets": [
         {"type": "image", "tag": "img", "within": [".tcv-score-pages"], "url": "^https://thanhcaviet\\.com/wp-content/uploads/[0-9]{4}/[0-9]{2}/[^/?#]+\\.(jpe?g|png|webp)$"}
       ]
+    },
+    {
+      "id": "thanhcaidvn",
+      "origin": "https://thanhca.id.vn",
+      "lyric_mode": "text",
+      "user_agent": "msearch/0.1",
+      "sitemap_urls": ["https://thanhca.id.vn/sitemap.xml"],
+      "max_pages": 2000,
+      "pages": "^/bai-hat/[a-z0-9-]+$",
+      "content": ["main"],
+      "title": ["main h1"],
+      "json_ld": true,
+      "assets": [
+        {"type": "pdf", "tag": "json-ld", "url": "^https://thanhca\\.id\\.vn/pdf/[^/?#]+\\.pdf$"},
+        {"type": "image", "tag": "json-ld", "url": "^https://thanhca\\.id\\.vn/img/bai-hat/[^/?#]+\\.webp$"}
+      ]
     }
   ]
 }
