@@ -147,12 +147,15 @@ func (s *Store) DeferURL(ctx context.Context, urlID int64, next time.Time) error
 }
 
 // DueQuery selects up to Limit URLs. SourceID and Kind are optional filters
-// that let the scheduler divide its work; Limit must be positive.
+// that let the scheduler divide its work; Limit must be positive. NeverFetched
+// keeps only URLs with no fetch attempt yet, so failed URLs awaiting a retry
+// are excluded.
 type DueQuery struct {
-	Now      time.Time
-	SourceID string
-	Kind     string
-	Limit    int
+	Now          time.Time
+	SourceID     string
+	Kind         string
+	NeverFetched bool
+	Limit        int
 }
 
 // DueURLs lists URLs from enabled sources in (next_fetch_at, id) order. It
@@ -172,6 +175,9 @@ func (s *Store) DueURLs(ctx context.Context, q DueQuery) ([]URLState, error) {
 	if q.Kind != "" {
 		query += ` AND u.kind = ?`
 		args = append(args, q.Kind)
+	}
+	if q.NeverFetched {
+		query += ` AND u.last_fetch_at IS NULL`
 	}
 	rows, err := s.db.QueryContext(ctx, query+` ORDER BY u.next_fetch_at, u.id LIMIT ?`, append(args, q.Limit)...)
 	if err != nil {

@@ -161,7 +161,7 @@ hymnindex never replaces an existing file, so build to a new name, stop the serv
 
 `hymnserve` rejects a `search.sqlite` built before the current snapshot schema: it stays live, but `/readyz` and search return HTTP 503. After upgrading msearch, build a fresh index from the same `state.sqlite` (`hymncrawl` migrates the state database in place).
 
-Later runs: sitemaps and listing pages are refetched every 24 h. A hymn is revisited after 30 days, or sooner when its sitemap `lastmod` moves. A hymn whose `lastmod` hasn't moved is skipped with no request; otherwise it gets a conditional GET. dieuca's ETag is blog-wide and truongca sends no ETag, so most revisits are full GETs.
+Later runs: sitemaps and listing pages are refetched every 24 h. A hymn is revisited after 30 days, or sooner when its sitemap `lastmod` moves. A hymn whose `lastmod` hasn't moved is skipped with no request; otherwise it gets a conditional GET. dieuca's ETag is blog-wide and truongca sends no ETag, so most revisits are full GETs. Pages never fetched before are crawled before any revisit, so newly discovered URLs are not delayed by a revisit backlog.
 
 The summary line "crawl finished" reports fetched, saved, fallbacks (content selectors matched nothing: the site's layout may have changed), not_modified, unchanged, advanced and outdated (stored pages made due because selectors changed).
 
