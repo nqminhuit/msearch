@@ -1848,6 +1848,91 @@ func TestLiveSelectorChangeResumesAfterCap(t *testing.T) {
 	wantOutcome(t, path, OutcomeDone, OutcomeMaxRequests, OutcomeDone)
 }
 
+// hymnPaths returns the paths of hymns 1 to n.
+func hymnPaths(n int) []string {
+	out := make([]string, n)
+	for i := range out {
+		out[i] = fmt.Sprintf("%s%d", hymnPrefix, i+1)
+	}
+	return out
+}
+
+// capFixture serves robots.txt listing the feed, the feed and hymns 1 to n; the test sets the feed body.
+func capFixture(t *testing.T, w *wire, feed *feedSwitch, n int) (string, *fetchTestClock, fetchOptions) {
+	return liveFixture(t, func(base string) http.HandlerFunc {
+		pages := map[string]http.HandlerFunc{
+			robotsPath: respond(200, textPlain, "User-agent: *\nSitemap: "+base+feedPath+"\n"),
+			feedPath:   feed.serve,
+		}
+		for _, p := range hymnPaths(n) {
+			pages[p] = respond(200, textHTML, hymnHTML("Bài", "Lời ca"))
+		}
+		return liveSite(t, w, pages)
+	})
+}
+
+func TestLiveMaxPagesCapsNewHymns(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	base, clock, opt := capFixture(t, w, feed, 4)
+	paths := hymnPaths(4)
+	feed.set(200, updatedAtomFeed(base, clock.now().Add(-24*time.Hour), paths...))
+	src := feedSource(base)
+	src.MaxPages = 2
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	sum := mustRun(t, s, liveConfig(src), opt)
+	if sum.Capped != 2 {
+		t.Fatalf("capped = %d, want 2", sum.Capped)
+	}
+	for i, p := range paths {
+		want := 0
+		if i < 2 {
+			want = 1
+		}
+		if n := w.count(p); n != want {
+			t.Fatalf("%s requested %d times, want %d", p, n, want)
+		}
+	}
+	if len(activeHymns(t, s)) != 2 {
+		t.Fatalf("active hymns = %d, want 2", len(activeHymns(t, s)))
+	}
+	if _, err := s.ReadURL(t.Context(), base+paths[2]); err == nil {
+		t.Fatalf("capped hymn %s was queued", paths[2])
+	}
+
+	// Known hymns are not new, so the cap does not block them; a newer listed update refetches them.
+	clock.time = clock.now().Add(selectorGap)
+	feed.set(200, updatedAtomFeed(base, clock.now().Add(-time.Minute), paths...))
+	sum = mustRun(t, s, liveConfig(src), opt)
+	if sum.Capped != 2 {
+		t.Fatalf("capped on second run = %d, want 2", sum.Capped)
+	}
+	if w.count(paths[0]) != 2 || w.count(paths[1]) != 2 {
+		t.Fatalf("known hymns requested %d and %d times, want 2 each", w.count(paths[0]), w.count(paths[1]))
+	}
+	if w.count(paths[2]) != 0 || w.count(paths[3]) != 0 {
+		t.Fatalf("capped hymns requested on second run: %+v", w.uris)
+	}
+}
+
+func TestLiveMaxPagesZeroQueuesEveryHymn(t *testing.T) {
+	w := &wire{}
+	feed := &feedSwitch{}
+	base, clock, opt := capFixture(t, w, feed, 4)
+	paths := hymnPaths(4)
+	feed.set(200, updatedAtomFeed(base, clock.now().Add(-24*time.Hour), paths...))
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	sum := mustRun(t, s, liveConfig(feedSource(base)), opt)
+	if sum.Capped != 0 || len(activeHymns(t, s)) != 4 {
+		t.Fatalf("capped = %d, active hymns = %d; want 0 and 4", sum.Capped, len(activeHymns(t, s)))
+	}
+	for _, p := range paths {
+		if n := w.count(p); n != 1 {
+			t.Fatalf("%s requested %d times, want 1", p, n)
+		}
+	}
+}
+
 func TestSourceVersionWithoutAssetRulesMatchesExtractionVersion(t *testing.T) {
 	content := []config.Selector{{Kind: config.SelectTag, Name: "div"}}
 	exclude := []config.Selector{{Kind: config.SelectClass, Name: "share"}}

@@ -230,6 +230,9 @@ func TestClassify(t *testing.T) {
 		{"scheme and host are not matched", LinkRules{Pages: regexp.MustCompile(`^https://`)}, hymnsOrigin + "/nhac/1-a", LinkNone},
 		{"nil rules match nothing", LinkRules{}, hymnsOrigin + "/nhac/12-y", LinkNone},
 		{"unparseable is none", LinkRules{Follow: regexp.MustCompile(`.`)}, "%zz", LinkNone},
+		{"skip wins over pages", LinkRules{Pages: regexp.MustCompile(`^/nhac/`), Skip: regexp.MustCompile(`^/nhac/12-`)}, hymnsOrigin + "/nhac/12-y", LinkNone},
+		{"skip wins over follow", LinkRules{Follow: regexp.MustCompile(`^/theloai/`), Skip: regexp.MustCompile(`^/theloai/`)}, hymnsOrigin + "/theloai/x?p=2", LinkNone},
+		{"skip only drops matching links", LinkRules{Pages: regexp.MustCompile(`^/nhac/`), Skip: regexp.MustCompile(`^/nhac/13-`)}, hymnsOrigin + "/nhac/12-y", LinkPage},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -276,6 +279,27 @@ func TestParseHTMLLinks(t *testing.T) {
 		}
 		if len(got.Pages) != 0 || len(got.Follow) != 0 || got.Skipped != 4 {
 			t.Fatalf("ParseHTMLLinks with zero rules = %+v, want only Skipped 4", got)
+		}
+	})
+
+	t.Run("skip drops matching links from pages and follow", func(t *testing.T) {
+		rules := LinkRules{
+			Follow: regexp.MustCompile(`^/theloai/`),
+			Pages:  regexp.MustCompile(`^/nhac/\d+-`),
+			Skip:   regexp.MustCompile(`^/(theloai/skip|nhac/9-)`),
+		}
+		doc := `<a href="/nhac/1-a">A</a><a href="/nhac/9-x">B</a><a href="/theloai/cat">C</a><a href="/theloai/skip-me">D</a>`
+		got, err := ParseHTMLLinks(base, strings.NewReader(doc), rules)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := HTMLLinks{
+			Pages:   []string{hymnsOrigin + "/nhac/1-a"},
+			Follow:  []string{hymnsOrigin + "/theloai/cat"},
+			Skipped: 2,
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ParseHTMLLinks:\n got %+v\nwant %+v", got, want)
 		}
 	})
 

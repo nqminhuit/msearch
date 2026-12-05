@@ -607,3 +607,76 @@ func mustURL(t *testing.T, raw string) *url.URL {
 	}
 	return u
 }
+
+const (
+	thanhcavietBase       = "https://thanhcaviet.com/den-voi-me-3/"
+	thanhcavietTitle      = "Đến Với Mẹ"
+	thanhcavietOpening    = "“Mẹ ơi, con đến với Mẹ”"
+	thanhcavietAuthor     = "Lm. Kim Long"
+	thanhcavietGenre      = "Đức Mẹ"
+	thanhcavietAuthorTag  = "Tác giả"
+	thanhcavietGenreTag   = "Thể loại"
+	thanhcavietScore1     = "https://thanhcaviet.com/wp-content/uploads/2026/10/den-voi-me-3-1.jpg"
+	thanhcavietScore2     = "https://thanhcaviet.com/wp-content/uploads/2026/10/den-voi-me-3-2.jpg"
+	thanhcavietRelatedAlt = "Bài hát liên quan"
+)
+
+// thanhcavietPage is a song post: the opening line is optional, and the header, related cards and ads sit outside the post.
+func thanhcavietPage(opening string) string {
+	facts := `<p><small>` + thanhcavietAuthorTag + `</small> ` + thanhcavietAuthor + `</p>` +
+		`<p><small>` + thanhcavietGenreTag + `</small> ` + thanhcavietGenre + `</p>`
+	if opening != "" {
+		opening = `<p class="tcv-song-opening">` + opening + `</p>`
+	}
+	return `<html><head><title>site</title></head><body>` +
+		`<header><nav><a href="/lien-he/">Liên hệ</a></nav></header>` +
+		`<article class="tcv-song-post"><div class="tcv-song-heading"><h1>` + thanhcavietTitle + `</h1></div>` +
+		opening + `<div class="tcv-song-facts">` + facts + `</div>` +
+		`<div class="tcv-score-pages">` +
+		`<figure class="tcv-score-page"><img src="` + thanhcavietScore1 + `" alt="` + thanhcavietTitle + ` - trang 1"></figure>` +
+		`<figure class="tcv-score-page"><img src="` + thanhcavietScore2 + `" alt="` + thanhcavietTitle + ` - trang 2"></figure>` +
+		`</div>` +
+		`<a href="/tai-sheet/?post_id=1&amp;type=pdf">Tải PDF</a></article>` +
+		`<div class="tcv-sheet-thumb"><img src="https://thanhcaviet.com/wp-content/uploads/2026/09/related.jpg" alt="related"></div>` +
+		`<p>` + thanhcavietRelatedAlt + `</p><img src="https://shopee.vn/ad.jpg" alt="ad">` +
+		`</body></html>`
+}
+
+func TestExtractThanhcavietPost(t *testing.T) {
+	rules := sourceRules(t, "thanhcaviet", thanhcavietBase)
+	page, err := extract.ExtractAll(strings.NewReader(thanhcavietPage(thanhcavietOpening)), rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Title != thanhcavietTitle || page.Fallback || page.TitleFallback {
+		t.Fatalf("Title = %q, Fallback = %v, TitleFallback = %v; want %q and no fallbacks", page.Title, page.Fallback, page.TitleFallback, thanhcavietTitle)
+	}
+	for _, want := range []string{thanhcavietOpening, thanhcavietAuthor, thanhcavietGenre} {
+		if !strings.Contains(page.Text, want) {
+			t.Errorf("Text = %q; want it to contain %q", page.Text, want)
+		}
+	}
+	for _, dropped := range []string{thanhcavietAuthorTag, thanhcavietGenreTag, "Liên hệ", thanhcavietRelatedAlt, "Tải PDF"} {
+		if strings.Contains(page.Text, dropped) {
+			t.Errorf("Text = %q; want it without %q", page.Text, dropped)
+		}
+	}
+	checkAssets(t, page.Assets, []wantAsset{
+		{thanhcavietScore1, "image", thanhcavietTitle + " - trang 1"},
+		{thanhcavietScore2, "image", thanhcavietTitle + " - trang 2"},
+	})
+}
+
+func TestExtractThanhcavietWithoutOpeningKeepsFacts(t *testing.T) {
+	rules := sourceRules(t, "thanhcaviet", thanhcavietBase)
+	page, err := extract.ExtractAll(strings.NewReader(thanhcavietPage("")), rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Fallback || page.Title != thanhcavietTitle {
+		t.Fatalf("Title = %q, Fallback = %v; want %q without fallback", page.Title, page.Fallback, thanhcavietTitle)
+	}
+	if !strings.Contains(page.Text, thanhcavietAuthor) || !strings.Contains(page.Text, thanhcavietGenre) {
+		t.Fatalf("Text = %q; want the author and genre facts", page.Text)
+	}
+}

@@ -197,6 +197,36 @@ func TestUnexpected304DoesNotCreateSuccess(t *testing.T) {
 	}
 }
 
+func TestCountURLsByKindAndSource(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, syntheticSource)
+	addSource(t, s, Source{ID: "other", Origin: "https://other.invalid", ConfigHash: "test", Enabled: true})
+	now := unixTime(100)
+	for _, seed := range []URLSeed{
+		{SourceID: syntheticSource.ID, URL: syntheticSource.Origin + "/nhac/1-a", Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: now},
+		{SourceID: syntheticSource.ID, URL: syntheticSource.Origin + "/nhac/2-b", Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: now},
+		{SourceID: syntheticSource.ID, URL: syntheticSource.Origin + "/list", Kind: URLKindListing, DiscoveredAt: now, NextFetchAt: now},
+		{SourceID: "other", URL: "https://other.invalid/nhac/1-a", Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: now},
+	} {
+		queueTestURL(t, s, seed)
+	}
+	for _, tc := range []struct {
+		name, source, kind string
+		want               int64
+	}{
+		{"hymns of the source", syntheticSource.ID, URLKindHymn, 2},
+		{"listings of the source", syntheticSource.ID, URLKindListing, 1},
+		{"kind not held", syntheticSource.ID, URLKindSitemap, 0},
+		{"other source's hymns", "other", URLKindHymn, 1},
+		{"unknown source", "missing", URLKindHymn, 0},
+	} {
+		got, err := s.CountURLs(t.Context(), tc.source, tc.kind)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: CountURLs = %d, %v; want %d", tc.name, got, err, tc.want)
+		}
+	}
+}
+
 func queueTestURL(t *testing.T, s *Store, seed URLSeed) int64 {
 	t.Helper()
 	id, err := s.QueueURL(t.Context(), seed)

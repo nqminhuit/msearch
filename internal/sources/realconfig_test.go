@@ -7,13 +7,18 @@ import (
 )
 
 const (
-	realConfigPath   = "../../config/sources.json"
-	realUserAgent    = "msearch/0.1"
-	truongcaID       = "truongca"
-	dieucaID         = "dieuca"
-	truongcaOrigin   = "https://truongca.com"
-	dieucaOrigin     = "https://www.dieuca.net"
-	dieucaSitemapURL = "https://www.dieuca.net/sitemap.xml"
+	realConfigPath        = "../../config/sources.json"
+	realUserAgent         = "msearch/0.1"
+	truongcaID            = "truongca"
+	dieucaID              = "dieuca"
+	thanhcavietID         = "thanhcaviet"
+	truongcaOrigin        = "https://truongca.com"
+	dieucaOrigin          = "https://www.dieuca.net"
+	thanhcavietOrigin     = "https://thanhcaviet.com"
+	dieucaSitemapURL      = "https://www.dieuca.net/sitemap.xml"
+	thanhcavietSitemapURL = "https://thanhcaviet.com/sitemap_index.xml"
+	thanhcavietMaxPages   = 2000
+	thanhcavietScoreURL   = "https://thanhcaviet.com/wp-content/uploads/2026/10/den-voi-long-chua-thuong-xot-2.jpg"
 )
 
 func TestRealSourcesConfig(t *testing.T) {
@@ -21,17 +26,22 @@ func TestRealSourcesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Sources) != 2 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID {
-		t.Fatalf("sources = %+v, want [%s, %s]", cfg.Sources, truongcaID, dieucaID)
+	if len(cfg.Sources) != 3 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID || cfg.Sources[2].ID != thanhcavietID {
+		t.Fatalf("sources = %+v, want [%s, %s, %s]", cfg.Sources, truongcaID, dieucaID, thanhcavietID)
 	}
-	tc, dc := cfg.Sources[0], cfg.Sources[1]
-	for _, src := range []config.Source{tc, dc} {
+	tc, dc, th := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2]
+	for _, src := range []config.Source{tc, dc, th} {
 		if src.LyricMode != config.LyricModeText || src.UserAgent != realUserAgent {
 			t.Fatalf("source %s: lyric mode %q, user agent %q", src.ID, src.LyricMode, src.UserAgent)
 		}
 	}
-	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin {
-		t.Fatalf("origins = %q, %q", tc.Origin, dc.Origin)
+	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin {
+		t.Fatalf("origins = %q, %q, %q", tc.Origin, dc.Origin, th.Origin)
+	}
+	for _, src := range []config.Source{tc, dc} {
+		if src.Skip != nil || src.MaxPages != 0 {
+			t.Fatalf("source %s: skip %v, max_pages %d; want neither", src.ID, src.Skip, src.MaxPages)
+		}
 	}
 
 	if len(tc.Seeds) != 7 {
@@ -49,6 +59,18 @@ func TestRealSourcesConfig(t *testing.T) {
 	assertSelectors(t, "dieuca content", dc.Content, ".post-body")
 	assertSelectors(t, "dieuca exclude", dc.Exclude, "header")
 
+	if len(th.SitemapURLs) != 1 || th.SitemapURLs[0] != thanhcavietSitemapURL || th.Sitemaps != "" {
+		t.Fatalf("thanhcaviet sitemap_urls = %v, sitemaps = %q", th.SitemapURLs, th.Sitemaps)
+	}
+	if th.MaxPages != thanhcavietMaxPages || th.Skip == nil {
+		t.Fatalf("thanhcaviet max_pages = %d, skip = %v; want %d and a skip pattern", th.MaxPages, th.Skip, thanhcavietMaxPages)
+	}
+	assertSelectors(t, "thanhcaviet content", th.Content, ".tcv-song-opening", ".tcv-song-facts")
+	assertSelectors(t, "thanhcaviet exclude", th.Exclude, "small")
+	if len(th.Title) != 1 || th.Title[0].String() != ".tcv-song-heading h1" {
+		t.Fatalf("thanhcaviet title rules = %v; want [.tcv-song-heading h1]", th.Title)
+	}
+
 	if len(tc.Assets) != 2 || len(tc.AssetHosts) != 0 {
 		t.Fatalf("truongca assets = %d, hosts = %v; want 2 rules and no hosts", len(tc.Assets), tc.AssetHosts)
 	}
@@ -59,6 +81,16 @@ func TestRealSourcesConfig(t *testing.T) {
 		if !r.Drive {
 			t.Fatalf("dieuca asset rule %+v; want drive", r)
 		}
+	}
+	if len(th.Assets) != 1 || len(th.AssetHosts) != 0 {
+		t.Fatalf("thanhcaviet assets = %d, hosts = %v; want 1 rule and no hosts", len(th.Assets), th.AssetHosts)
+	}
+	image := th.Assets[0]
+	if image.Type != config.AssetTypeImage || image.Tag != "img" || image.Drive || len(image.Within) != 1 || image.Within[0].String() != ".tcv-score-pages" {
+		t.Fatalf("thanhcaviet asset rule = %+v; want image img within .tcv-score-pages", image)
+	}
+	if !image.URL.MatchString(thanhcavietScoreURL) || image.URL.MatchString(thanhcavietOrigin+"/tai-sheet/?post_id=1&type=pdf") {
+		t.Fatalf("thanhcaviet asset url pattern %q matches the wrong links", image.URL)
 	}
 
 	for _, seed := range tc.Seeds {
@@ -101,10 +133,35 @@ func TestRealSourcesConfig(t *testing.T) {
 			t.Errorf("dieuca %s classified as %v, want %v", c.path, got, c.want)
 		}
 	}
+
+	thanhcavietCases := []struct {
+		path string
+		want LinkClass
+	}{
+		{"/den-voi-me-3/", LinkPage},
+		{"/den-voi-long-chua-thuong-xot-2/", LinkPage},
+		{"/", LinkNone},
+		{"/lien-he/", LinkNone},
+		{"/tai-sheet/", LinkNone},
+		{"/tai-sheet/?post_id=1&type=pdf", LinkNone},
+		{"/trang-mau-2/", LinkNone},
+		{"/chinh-sach-bao-mat-2/", LinkNone},
+		{"/tac-gia/lm-kim-long/", LinkNone},
+		{"/the-loai/duc-me/", LinkNone},
+		{"/den-voi-me-3", LinkNone},
+		{"/post-sitemap1.xml", LinkNone},
+		{"/dmca-songs/", LinkPage},
+		{"/tac-gia-va-tac-pham/", LinkPage},
+	}
+	for _, c := range thanhcavietCases {
+		if got := linkRules(th).Classify(thanhcavietOrigin + c.path); got != c.want {
+			t.Errorf("thanhcaviet %s classified as %v, want %v", c.path, got, c.want)
+		}
+	}
 }
 
 func linkRules(src config.Source) LinkRules {
-	return LinkRules{Follow: src.Follow, Pages: src.Pages}
+	return LinkRules{Follow: src.Follow, Pages: src.Pages, Skip: src.Skip}
 }
 
 func assertSelectors(t *testing.T, name string, got []config.Selector, want ...string) {
