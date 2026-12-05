@@ -37,6 +37,7 @@ In a second terminal, open `http://127.0.0.1:8080/` in a browser, or check the d
 curl -q --noproxy '*' -fsS http://127.0.0.1:8080/healthz
 curl -q --noproxy '*' -fsS http://127.0.0.1:8080/readyz
 curl -q --noproxy '*' -fsS http://127.0.0.1:8080/about
+curl -q --noproxy '*' -fsS 'http://127.0.0.1:8080/about?format=json'
 curl -q --noproxy '*' -fsS 'http://127.0.0.1:8080/?q=duc+me' |
   grep -F 'Mảnh Trăng Dành Đức Mẹ'
 curl -q --noproxy '*' -fsSG --data-urlencode 'q=Đức Mẹ' http://127.0.0.1:8080/ |
@@ -210,6 +211,7 @@ GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=1 go test -tags sqlite_fts5 ./internal
 - The raw query string is limited to 4 KiB, and search terms to 200 characters and 12 normalized words. Malformed input gets a friendly HTTP 400. At most four searches are admitted at a time; overload returns 503 immediately. The one-second search deadline includes SQLite connection wait; a timeout returns 504. Each request is logged to stderr as one key=value line (method, path, status, duration_ms; for `/search` also format, categories, pageno, result count and the query, cut to 200 characters with control characters escaped); `/healthz` and `/readyz` are logged only when not 200; no client addresses or error details are logged.
 - `GET /healthz` reports liveness. `GET /readyz` reports whether an index passed startup validation. With a missing or invalid snapshot, the server remains live, but readiness and search return HTTP 503. Supply a valid snapshot and restart; there is no per-request open or reload. Do not modify a snapshot while the server is using it.
 - `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. It lists every source and its origin.
+- `GET /about?format=json` returns the same metadata as JSON with fields `schema_version`, `builder_version`, `normalization_version`, `built_at` (RFC3339 UTC), `content_id`, `document_count`, `source_counts`, `source_origins` and `source_asset_hosts` (objects, `{}` when empty). The field names are stable. With no valid index it returns HTTP 503 `{"error": ...}`; any other `format` value gets HTTP 400.
 
 ## Container
 

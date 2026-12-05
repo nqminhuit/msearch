@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -1153,5 +1154,174 @@ func TestAssetRowImageUnchanged(t *testing.T) {
 	link, content, category, imgSrc := assetRow(res)
 	if link != res.URL || content != "Lời ca" || category != catImages || imgSrc != imgURL {
 		t.Errorf("got (%q, %q, %q, %q), want (%q, %q, %q, %q)", link, content, category, imgSrc, res.URL, "Lời ca", catImages, imgURL)
+	}
+}
+
+const aboutJSONPath = "/about?format=json"
+
+func emptyFind(context.Context, search.Query) (search.Page, error) {
+	return search.Page{}, nil
+}
+
+func aboutMetadata() snapshot.Metadata {
+	return snapshot.Metadata{
+		SchemaVersion:        7,
+		NormalizationVersion: "norm-v2",
+		BuilderVersion:       "builder-v3",
+		BuiltAt:              time.Date(2026, 12, 5, 10, 30, 15, 123, time.FixedZone("x", 7*3600)),
+		ContentID:            "content-abc",
+		DocumentCount:        42,
+		SourceCounts:         map[string]int{"alpha": 40, "beta": 2},
+		SourceOrigins:        map[string]string{"alpha": "https://alpha.example", "beta": "https://beta.example"},
+		SourceAssetHosts:     map[string][]string{"alpha": {"cdn.alpha.example"}},
+	}
+}
+
+// aboutFields checks the /about JSON response and returns its raw top-level fields.
+func aboutFields(t *testing.T, w *httptest.ResponseRecorder) map[string]json.RawMessage {
+	t.Helper()
+	wantStatus(t, w, http.StatusOK)
+	if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want application/json; charset=utf-8", ct)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(w.Body.Bytes(), &fields); err != nil {
+		t.Fatalf("invalid JSON body: %v: %s", err, w.Body)
+	}
+	return fields
+}
+
+func aboutField(t *testing.T, fields map[string]json.RawMessage, key string, dst any) {
+	t.Helper()
+	if err := json.Unmarshal(fields[key], dst); err != nil {
+		t.Fatalf("%s: %v: %s", key, err, fields[key])
+	}
+}
+
+func TestAboutJSONFieldNames(t *testing.T) {
+	fields := aboutFields(t, get(newHandler(emptyFind, aboutMetadata()), aboutJSONPath))
+	want := []string{"builder_version", "built_at", "content_id", "document_count", "normalization_version", "schema_version", "source_asset_hosts", "source_counts", "source_origins"}
+	got := make([]string, 0, len(fields))
+	for k := range fields {
+		got = append(got, k)
+	}
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("keys = %v, want %v", got, want)
+	}
+}
+
+func TestAboutJSONValues(t *testing.T) {
+	meta := aboutMetadata()
+	fields := aboutFields(t, get(newHandler(emptyFind, meta), aboutJSONPath))
+
+	var builtAt string
+	aboutField(t, fields, "built_at", &builtAt)
+	if builtAt != "2026-12-05T03:30:15Z" || builtAt != meta.BuiltAt.UTC().Format(time.RFC3339) {
+		t.Errorf("built_at = %q, want 2026-12-05T03:30:15Z", builtAt)
+	}
+	var schema, docs int
+	aboutField(t, fields, "schema_version", &schema)
+	aboutField(t, fields, "document_count", &docs)
+	if schema != meta.SchemaVersion || docs != meta.DocumentCount {
+		t.Errorf("schema_version = %d, document_count = %d, want %d, %d", schema, docs, meta.SchemaVersion, meta.DocumentCount)
+	}
+	for key, want := range map[string]string{
+		"builder_version":       meta.BuilderVersion,
+		"normalization_version": meta.NormalizationVersion,
+		"content_id":            meta.ContentID,
+	} {
+		var got string
+		aboutField(t, fields, key, &got)
+		if got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+	var counts map[string]int
+	aboutField(t, fields, "source_counts", &counts)
+	if !reflect.DeepEqual(counts, meta.SourceCounts) {
+		t.Errorf("source_counts = %v, want %v", counts, meta.SourceCounts)
+	}
+	var origins map[string]string
+	aboutField(t, fields, "source_origins", &origins)
+	if !reflect.DeepEqual(origins, meta.SourceOrigins) {
+		t.Errorf("source_origins = %v, want %v", origins, meta.SourceOrigins)
+	}
+	var hosts map[string][]string
+	aboutField(t, fields, "source_asset_hosts", &hosts)
+	if !reflect.DeepEqual(hosts, meta.SourceAssetHosts) {
+		t.Errorf("source_asset_hosts = %v, want %v", hosts, meta.SourceAssetHosts)
+	}
+}
+
+func TestAboutJSONFixtureIndex(t *testing.T) {
+	reader, h := fixtureHandler(t)
+	meta := reader.Metadata()
+	if meta.ContentID == "" || meta.DocumentCount == 0 {
+		t.Fatalf("fixture index has empty metadata: %+v", meta)
+	}
+	fields := aboutFields(t, get(h, aboutJSONPath))
+	var contentID string
+	aboutField(t, fields, "content_id", &contentID)
+	if contentID != meta.ContentID {
+		t.Errorf("content_id = %q, want %q", contentID, meta.ContentID)
+	}
+	var docs int
+	aboutField(t, fields, "document_count", &docs)
+	if docs != meta.DocumentCount {
+		t.Errorf("document_count = %d, want %d", docs, meta.DocumentCount)
+	}
+}
+
+func TestAboutJSONEmptyMaps(t *testing.T) {
+	fields := aboutFields(t, get(newHandler(emptyFind, snapshot.Metadata{}), aboutJSONPath))
+	for _, key := range []string{"source_counts", "source_origins", "source_asset_hosts"} {
+		if got := string(fields[key]); got != "{}" {
+			t.Errorf("%s = %s, want {}", key, got)
+		}
+	}
+
+	meta := snapshot.Metadata{SourceAssetHosts: map[string][]string{"s": nil}}
+	fields = aboutFields(t, get(newHandler(emptyFind, meta), aboutJSONPath))
+	if got := string(fields["source_asset_hosts"]); got != `{"s":[]}` {
+		t.Errorf("source_asset_hosts = %s, want {\"s\":[]}", got)
+	}
+}
+
+func TestAboutJSONWithoutIndex(t *testing.T) {
+	wantJSONError(t, get(New(nil, nil), aboutJSONPath), http.StatusServiceUnavailable)
+}
+
+func TestAboutFormatParam(t *testing.T) {
+	h := newHandler(emptyFind, aboutMetadata())
+	for _, tt := range []struct {
+		target string
+		status int
+		html   bool
+	}{
+		{"/about", http.StatusOK, true},
+		{"/about?format=", http.StatusOK, true},
+		{"/about?format=html", http.StatusOK, true},
+		{"/about?format=xml", http.StatusBadRequest, false},
+		{"/about?format=json&format=json", http.StatusBadRequest, false},
+		{"/about?format=JSON", http.StatusBadRequest, false},
+	} {
+		t.Run(tt.target, func(t *testing.T) {
+			w := get(h, tt.target)
+			wantStatus(t, w, tt.status)
+			if tt.html && !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html") {
+				t.Errorf("Content-Type = %q, want text/html", w.Header().Get("Content-Type"))
+			}
+		})
+	}
+}
+
+func TestAboutRejectsPOSTJSON(t *testing.T) {
+	h := newHandler(emptyFind, aboutMetadata())
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, aboutJSONPath, nil))
+	wantStatus(t, w, http.StatusMethodNotAllowed)
+	if w.Header().Get("Allow") != "GET" {
+		t.Errorf("Allow = %q, want GET", w.Header().Get("Allow"))
 	}
 }
