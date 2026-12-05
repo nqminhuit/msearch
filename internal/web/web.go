@@ -109,21 +109,90 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		text(w, "ready\n")
 	case "/about":
-		data := aboutView{Ready: h.find != nil, Meta: h.meta}
-		if data.Ready {
-			for id, origin := range h.meta.SourceOrigins {
-				data.Sources = append(data.Sources, aboutSource{ID: id, Origin: origin, Count: h.meta.SourceCounts[id]})
-			}
-			sort.Slice(data.Sources, func(i, j int) bool { return data.Sources[i].ID < data.Sources[j].ID })
-			data.BuiltAt = h.meta.BuiltAt.UTC().Format(time.RFC3339)
-		}
-		render(w, http.StatusOK, "about", data)
+		h.serveAbout(w, r)
 	case "/static/style.css":
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write(style)
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (h *handler) serveAbout(w http.ResponseWriter, r *http.Request) {
+	format := formatHTML
+	if f := r.URL.Query()[paramFormat]; len(f) > 1 {
+		http.Error(w, "unsupported format", http.StatusBadRequest)
+		return
+	} else if len(f) == 1 {
+		switch f[0] {
+		case "", formatHTML:
+		case formatJSON:
+			format = formatJSON
+		default:
+			http.Error(w, "unsupported format", http.StatusBadRequest)
+			return
+		}
+	}
+	if format == formatJSON {
+		h.serveAboutJSON(w)
+		return
+	}
+	data := aboutView{Ready: h.find != nil, Meta: h.meta}
+	if data.Ready {
+		for id, origin := range h.meta.SourceOrigins {
+			data.Sources = append(data.Sources, aboutSource{ID: id, Origin: origin, Count: h.meta.SourceCounts[id]})
+		}
+		sort.Slice(data.Sources, func(i, j int) bool { return data.Sources[i].ID < data.Sources[j].ID })
+		data.BuiltAt = h.meta.BuiltAt.UTC().Format(time.RFC3339)
+	}
+	render(w, http.StatusOK, "about", data)
+}
+
+// aboutJSON is the /about?format=json body; its field names are a stable contract for sheet-agent.
+type aboutJSON struct {
+	SchemaVersion        int                 `json:"schema_version"`
+	BuilderVersion       string              `json:"builder_version"`
+	NormalizationVersion string              `json:"normalization_version"`
+	BuiltAt              string              `json:"built_at"`
+	ContentID            string              `json:"content_id"`
+	DocumentCount        int                 `json:"document_count"`
+	SourceCounts         map[string]int      `json:"source_counts"`
+	SourceOrigins        map[string]string   `json:"source_origins"`
+	SourceAssetHosts     map[string][]string `json:"source_asset_hosts"`
+}
+
+func (h *handler) serveAboutJSON(w http.ResponseWriter) {
+	if h.find == nil {
+		jsonError(w, http.StatusServiceUnavailable, errUnavailable)
+		return
+	}
+	m := h.meta
+	body := aboutJSON{
+		SchemaVersion:        m.SchemaVersion,
+		BuilderVersion:       m.BuilderVersion,
+		NormalizationVersion: m.NormalizationVersion,
+		BuiltAt:              m.BuiltAt.UTC().Format(time.RFC3339),
+		ContentID:            m.ContentID,
+		DocumentCount:        m.DocumentCount,
+		SourceCounts:         make(map[string]int, len(m.SourceCounts)),
+		SourceOrigins:        make(map[string]string, len(m.SourceOrigins)),
+		SourceAssetHosts:     make(map[string][]string, len(m.SourceAssetHosts)),
+	}
+	for k, v := range m.SourceCounts {
+		body.SourceCounts[k] = v
+	}
+	for k, v := range m.SourceOrigins {
+		body.SourceOrigins[k] = v
+	}
+	for k, v := range m.SourceAssetHosts {
+		body.SourceAssetHosts[k] = append([]string{}, v...)
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func text(w http.ResponseWriter, body string) {
