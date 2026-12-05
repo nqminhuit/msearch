@@ -680,3 +680,33 @@ func TestExtractThanhcavietWithoutOpeningKeepsFacts(t *testing.T) {
 		t.Fatalf("Text = %q; want the author and genre facts", page.Text)
 	}
 }
+
+const (
+	mthienFixture  = "mthien-song.html"
+	mthienBase     = "https://www.mthien.com/thanhca/bai/yesu-yesu.html"
+	mthienTitle    = "Yêsu! Yêsu!"
+	mthienPDF      = "https://www.mthien.com/music_sheets/church/pdf/Yesu_Yesu.pdf"
+	mthienPDFLabel = "Tải bản nhạc PDF"
+)
+
+func TestExtractMthienSong(t *testing.T) {
+	rules := sourceRules(t, "mthien", mthienBase)
+	page, err := extract.ExtractAll(fixture(t, mthienFixture), rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Title != mthienTitle || page.Fallback || page.TitleFallback {
+		t.Fatalf("Title = %q, Fallback = %v, TitleFallback = %v; want %q and no fallbacks", page.Title, page.Fallback, page.TitleFallback, mthienTitle)
+	}
+	for _, want := range []string{"Lm. Thành Tâm", "Fa trưởng", "Thánh Lễ"} {
+		if !strings.Contains(page.Text, want) {
+			t.Errorf("Text = %q; want it to contain %q", page.Text, want)
+		}
+	}
+	for _, dropped := range []string{"Tác giả", "Tông", "Thể loại", "Bài khác", "Ave Maria", "Thư Viện Thánh Ca"} {
+		if strings.Contains(page.Text, dropped) {
+			t.Errorf("Text = %q; want it without %q", page.Text, dropped)
+		}
+	}
+	checkAssets(t, page.Assets, []wantAsset{{mthienPDF, "pdf", mthienPDFLabel}})
+}
