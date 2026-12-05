@@ -220,7 +220,8 @@ func TestSyntheticAndWebSourcesCannotMix(t *testing.T) {
 func TestWebConfigMapsToLiveRun(t *testing.T) {
 	calls := stubRunLive(t)
 	dir := t.TempDir()
-	cfg := writeConfig(t, `{"sources":[`+webSourceJSON+`]}`)
+	capped := strings.TrimSuffix(webSourceJSON, "}") + `,"skip":"^/p/","max_pages":5}`
+	cfg := writeConfig(t, `{"sources":[`+capped+`]}`)
 	args := []string{"-config", cfg, "-state", filepath.Join(dir, "state.sqlite"), "-max-requests", "7", "-max-duration", "2m"}
 	if err := run(t.Context(), args, io.Discard, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
@@ -239,6 +240,7 @@ func TestWebConfigMapsToLiveRun(t *testing.T) {
 	if src.ID != "dieuca" || src.Origin != "https://dieuca.net" || src.LyricMode != config.LyricModeMetadataOnly ||
 		!reflect.DeepEqual(src.Seeds, []string{"https://dieuca.net/"}) || !src.RobotsSitemaps ||
 		src.Rules.Pages == nil || src.Rules.Pages.String() != `^/nhac/\d+-` || src.Rules.Follow != nil ||
+		src.Rules.Skip == nil || src.Rules.Skip.String() != `^/p/` || src.MaxPages != 5 ||
 		len(src.Content) != 0 || len(src.Exclude) != 0 || src.ConfigHash == "" {
 		t.Fatalf("mapped source = %+v", src)
 	}

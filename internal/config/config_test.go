@@ -265,6 +265,19 @@ func TestLoadRejectsInvalidWebSources(t *testing.T) {
 		{"follow invalid regexp", editWeb(t, wFollow, `"follow":"["`)},
 		{"follow empty", editWeb(t, wFollow, `"follow":""`)},
 
+		{"skip null", editWeb(t, wPages, wPages+`,"skip":null`)},
+		{"skip empty", editWeb(t, wPages, wPages+`,"skip":""`)},
+		{"skip invalid regexp", editWeb(t, wPages, wPages+`,"skip":"("`)},
+		{"skip too long", editWeb(t, wPages, wPages+`,"skip":"/`+strings.Repeat("a", 512)+`"`)},
+		{"skip number", editWeb(t, wPages, wPages+`,"skip":1`)},
+
+		{"max_pages zero", editWeb(t, wPages, wPages+`,"max_pages":0`)},
+		{"max_pages negative", editWeb(t, wPages, wPages+`,"max_pages":-1`)},
+		{"max_pages over limit", editWeb(t, wPages, wPages+`,"max_pages":1000001`)},
+		{"max_pages fraction", editWeb(t, wPages, wPages+`,"max_pages":1.5`)},
+		{"max_pages string", editWeb(t, wPages, wPages+`,"max_pages":"5"`)},
+		{"max_pages null", editWeb(t, wPages, wPages+`,"max_pages":null`)},
+
 		{"exclude uppercase tag", editWeb(t, wExclude, `"exclude":["H1"]`)},
 		{"content class with tag", editWeb(t, wContent, `"content":["h1.entry-title"]`)},
 		{"content duplicate", editWeb(t, wContent, `"content":["#post-body","#post-body"]`)},
@@ -354,6 +367,8 @@ func TestLoadRejectsSyntheticWithWebFields(t *testing.T) {
 		`"content":["#x"]`,
 		`"exclude":["nav"]`,
 		`"title":["h1 strong"]`,
+		`"skip":"^/a"`,
+		`"max_pages":5`,
 	} {
 		t.Run(field, func(t *testing.T) {
 			input := withSources(strings.Replace(syntheticSource, "}", ","+field+"}", 1))
@@ -720,5 +735,65 @@ func TestLoadRejectsInvalidAssets(t *testing.T) {
 				t.Fatalf("Load = %+v, %v; want zero config and error", cfg, err)
 			}
 		})
+	}
+}
+
+func TestLoadWebSourceSkipAndMaxPages(t *testing.T) {
+	input := editWeb(t, wPages, wPages+`,"skip":"^/(lien-he|dmca)/","max_pages":5`)
+	cfg, err := config.Load(strings.NewReader(withSources(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := cfg.Sources[0]
+	if src.Skip == nil || src.Skip.String() != "^/(lien-he|dmca)/" || src.MaxPages != 5 {
+		t.Fatalf("skip = %v, max_pages = %d; want the skip pattern and 5", src.Skip, src.MaxPages)
+	}
+	if !src.Skip.MatchString("/dmca/") || src.Skip.MatchString("/dmca-songs/") {
+		t.Fatal("skip pattern does not select only the skipped path")
+	}
+
+	input = editWeb(t, wPages, wPages+`,"max_pages":1000000`)
+	cfg, err = config.Load(strings.NewReader(withSources(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Sources[0].MaxPages; got != config.MaxMaxPages {
+		t.Fatalf("max_pages = %d; want %d", got, config.MaxMaxPages)
+	}
+}
+
+func TestSourceJSONKeepsSkipAndMaxPages(t *testing.T) {
+	input := editWeb(t, wPages, wPages+`,"skip":"^/dmca/","max_pages":5`)
+	cfg, err := config.Load(strings.NewReader(withSources(input)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(cfg.Sources[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"skip":"^/dmca/"`) || !strings.Contains(string(data), `"max_pages":5`) {
+		t.Fatalf("JSON = %s; want skip and max_pages keys", data)
+	}
+	again, err := config.Load(strings.NewReader(withSources(string(data))))
+	if err != nil {
+		t.Fatalf("reload of marshaled web source: %v", err)
+	}
+	if got := again.Sources[0]; got.Skip.String() != "^/dmca/" || got.MaxPages != 5 {
+		t.Fatalf("reloaded skip = %v, max_pages = %d", got.Skip, got.MaxPages)
+	}
+}
+
+func TestSourceJSONOmitsSkipAndMaxPagesWhenUnset(t *testing.T) {
+	cfg, err := config.Load(strings.NewReader(withSources(webSource)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(cfg.Sources[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"skip"`) || strings.Contains(string(data), `"max_pages"`) {
+		t.Fatalf("JSON = %s; want no skip or max_pages keys so existing config hashes hold", data)
 	}
 }
