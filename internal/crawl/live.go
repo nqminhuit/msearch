@@ -440,23 +440,35 @@ func (r *liveRun) hintNewer(prev state.URLState, hint, now time.Time) bool {
 		prev.LastFetchAt.Before(r.started) && prev.NextFetchAt.After(now)
 }
 
-// nextDue returns the earliest due URL across sources that are not stopped.
-// Due sitemaps and feeds go first so hymn hints are fresh before hymns are judged.
+// duePass is one tier of nextDue: URL kinds ("" = any) and whether to take only
+// never-fetched URLs.
+type duePass struct {
+	kinds        []string
+	neverFetched bool
+}
+
+// dueTiers orders nextDue: sitemaps and feeds first so hymn hints are fresh,
+// then never-fetched pages so new URLs are not starved by a revisit backlog,
+// then everything else due (revisits, retries, missing rechecks).
+var dueTiers = []duePass{
+	{kinds: []string{state.URLKindSitemap, state.URLKindFeed}},
+	{kinds: []string{""}, neverFetched: true},
+	{kinds: []string{""}},
+}
+
+// nextDue returns the earliest due URL across sources that are not stopped,
+// taken from the first tier in dueTiers that has any.
 func (r *liveRun) nextDue(ctx context.Context) (*liveSource, *state.URLState, error) {
 	now := r.now()
-	for _, kind := range []string{"xml", ""} {
+	for _, pass := range dueTiers {
 		var best *state.URLState
 		var bestSrc *liveSource
 		for _, s := range r.sources {
 			if s.stopped {
 				continue
 			}
-			kinds := []string{kind}
-			if kind == "xml" {
-				kinds = []string{state.URLKindSitemap, state.URLKindFeed}
-			}
-			for _, k := range kinds {
-				due, err := r.store.DueURLs(ctx, state.DueQuery{Now: now, SourceID: s.ID, Kind: k, Limit: 1})
+			for _, k := range pass.kinds {
+				due, err := r.store.DueURLs(ctx, state.DueQuery{Now: now, SourceID: s.ID, Kind: k, NeverFetched: pass.neverFetched, Limit: 1})
 				if err != nil {
 					return nil, nil, err
 				}

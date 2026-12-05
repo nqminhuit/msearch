@@ -227,6 +227,54 @@ func TestCountURLsByKindAndSource(t *testing.T) {
 	}
 }
 
+func TestDueURLsNeverFetchedFilter(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, syntheticSource)
+	now := unixTime(100)
+	b := syntheticSource.Origin + "/hymn/b"
+	c := syntheticSource.Origin + "/hymn/c"
+	a := queueTestURL(t, s, URLSeed{SourceID: syntheticSource.ID, URL: syntheticSource.Origin + "/hymn/a",
+		Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: now.Add(-time.Hour)})
+	saveFetchedHymn(t, s, syntheticSource.ID, b, now.Add(-4*time.Hour), now.Add(-3*time.Hour))
+	queueTestURL(t, s, URLSeed{SourceID: syntheticSource.ID, URL: c, Kind: URLKindHymn,
+		DiscoveredAt: now, NextFetchAt: now.Add(-2 * time.Hour)})
+	if err := s.RecordFetch(t.Context(), mustURL(t, s, c).ID, FetchOutcome{Kind: FetchFailure,
+		FetchedAt: now.Add(-5 * time.Hour), NextFetchAt: now.Add(-2 * time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	bID, cID := mustURL(t, s, b).ID, mustURL(t, s, c).ID
+	assertDue(t, s, DueQuery{Now: now, NeverFetched: true, Limit: 10}, a)
+	assertDue(t, s, DueQuery{Now: now, Limit: 10}, bID, cID, a)
+}
+
+func TestDueURLsNeverFetchedWithSourceAndKind(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	addSource(t, s, syntheticSource)
+	addSource(t, s, Source{ID: "other", Origin: "https://other.invalid", ConfigHash: "test", Enabled: true})
+	addSource(t, s, Source{ID: "third", Origin: "https://third.invalid", ConfigHash: "test", Enabled: true})
+	now := unixTime(100)
+	first := queueTestURL(t, s, URLSeed{SourceID: syntheticSource.ID, URL: syntheticSource.Origin + "/hymn/1",
+		Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: now})
+	second := queueTestURL(t, s, URLSeed{SourceID: "other", URL: "https://other.invalid/hymn/2",
+		Kind: URLKindHymn, DiscoveredAt: now, NextFetchAt: now})
+	queueTestURL(t, s, URLSeed{SourceID: "third", URL: "https://third.invalid/sitemap.xml",
+		Kind: URLKindSitemap, DiscoveredAt: now, NextFetchAt: now.Add(-time.Hour)})
+	assertDue(t, s, DueQuery{Now: now, NeverFetched: true, SourceID: syntheticSource.ID, Limit: 10}, first)
+	assertDue(t, s, DueQuery{Now: now, NeverFetched: true, SourceID: "other", Limit: 10}, second)
+	assertDue(t, s, DueQuery{Now: now, NeverFetched: true, Kind: URLKindHymn, Limit: 10}, first, second)
+}
+
+// saveFetchedHymn stores a successful hymn fetch for a URL under source.
+func saveFetchedHymn(t *testing.T, s *Store, source, url string, fetched, next time.Time) {
+	t.Helper()
+	h := fixtureHymn()
+	h.SourceID, h.URL, h.Assets = source, url, nil
+	out := FetchOutcome{Kind: FetchSuccess, FetchedAt: fetched, NextFetchAt: next, HTTPStatus: 200}
+	if err := s.SaveHymnFetch(t.Context(), h, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func queueTestURL(t *testing.T, s *Store, seed URLSeed) int64 {
 	t.Helper()
 	id, err := s.QueueURL(t.Context(), seed)

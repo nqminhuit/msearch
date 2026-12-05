@@ -2015,3 +2015,89 @@ func TestLiveStoresOnlyHTTPSAllowlistedAssets(t *testing.T) {
 		t.Fatalf("asset hosts = %q; want [%s]", hymn.AssetHosts, assetHost)
 	}
 }
+
+const nextDueOrigin = "https://nextdue.invalid"
+
+// nextDueRun registers srcs in s and returns a liveRun over them with the clock fixed at now.
+func nextDueRun(t *testing.T, s *state.Store, now time.Time, srcs ...LiveSource) *liveRun {
+	t.Helper()
+	r := &liveRun{store: s, now: func() time.Time { return now }}
+	for _, src := range srcs {
+		err := s.UpsertSource(t.Context(), state.Source{ID: src.ID, Origin: src.Origin, LyricMode: src.LyricMode,
+			Enabled: true, ConfigHash: src.ConfigHash})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.sources = append(r.sources, &liveSource{LiveSource: src})
+	}
+	return r
+}
+
+func wantNextDue(t *testing.T, r *liveRun, want string) {
+	t.Helper()
+	_, u, err := r.nextDue(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u == nil || u.URL != want {
+		t.Fatalf("nextDue = %+v, want %s", u, want)
+	}
+}
+
+func enqueueURL(t *testing.T, s *state.Store, seed state.URLSeed) {
+	t.Helper()
+	if _, err := s.QueueURL(t.Context(), seed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// fetchedHymn stores a successful hymn fetch for url under source.
+func fetchedHymn(t *testing.T, s *state.Store, source, url string, fetched, next time.Time) {
+	t.Helper()
+	h := state.Hymn{SourceID: source, URL: url, Title: "Bài", Lyrics: "Lời", Language: "vi", ParserVersion: "test-v1"}
+	out := state.FetchOutcome{Kind: state.FetchSuccess, FetchedAt: fetched, NextFetchAt: next, HTTPStatus: 200}
+	if err := s.SaveHymnFetch(t.Context(), h, out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNextDueFetchesNeverFetchedBeforeRevisit(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	r := nextDueRun(t, s, now, fixtureSource(nextDueOrigin))
+	revisit := nextDueOrigin + hymnPrefix + "1"
+	never := nextDueOrigin + hymnPrefix + "2"
+	fetchedHymn(t, s, liveSourceID, revisit, now.Add(-49*time.Hour), now.Add(-48*time.Hour))
+	enqueueURL(t, s, state.URLSeed{SourceID: liveSourceID, URL: never, Kind: state.URLKindHymn,
+		DiscoveredAt: now, NextFetchAt: now.Add(-time.Hour)})
+	wantNextDue(t, r, never)
+
+	fetchedHymn(t, s, liveSourceID, never, now, now.Add(24*time.Hour))
+	wantNextDue(t, r, revisit)
+
+	sitemap := nextDueOrigin + "/sitemap.xml"
+	enqueueURL(t, s, state.URLSeed{SourceID: liveSourceID, URL: sitemap, Kind: state.URLKindSitemap,
+		DiscoveredAt: now, NextFetchAt: now.Add(-30 * time.Minute)})
+	wantNextDue(t, r, sitemap)
+}
+
+func TestNextDueCrossSourceSkipsStoppedSources(t *testing.T) {
+	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
+	const xOrigin, yOrigin = "https://x-nextdue.invalid", "https://y-nextdue.invalid"
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	x := LiveSource{ID: "x", Origin: xOrigin, LyricMode: config.LyricModeText, ConfigHash: liveHash}
+	y := LiveSource{ID: "y", Origin: yOrigin, LyricMode: config.LyricModeText, ConfigHash: liveHash}
+	r := nextDueRun(t, s, now, x, y)
+	yLive := r.sources[1]
+	revisit := xOrigin + hymnPrefix + "1"
+	never := yOrigin + hymnPrefix + "1"
+	fetchedHymn(t, s, "x", revisit, now.Add(-49*time.Hour), now.Add(-48*time.Hour))
+	enqueueURL(t, s, state.URLSeed{SourceID: "y", URL: never, Kind: state.URLKindHymn,
+		DiscoveredAt: now, NextFetchAt: now.Add(-time.Hour)})
+	wantNextDue(t, r, never)
+
+	yLive.stopped = true
+	enqueueURL(t, s, state.URLSeed{SourceID: "y", URL: yOrigin + "/sitemap.xml", Kind: state.URLKindSitemap,
+		DiscoveredAt: now, NextFetchAt: now.Add(-30 * time.Minute)})
+	wantNextDue(t, r, revisit)
+}
