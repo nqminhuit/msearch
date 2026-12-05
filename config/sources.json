@@ -70,6 +70,20 @@
         {"type": "pdf", "tag": "json-ld", "url": "^https://thanhca\\.id\\.vn/pdf/[^/?#]+\\.pdf$"},
         {"type": "image", "tag": "json-ld", "url": "^https://thanhca\\.id\\.vn/img/bai-hat/[^/?#]+\\.webp$"}
       ]
+    },
+    {
+      "id": "mthien",
+      "origin": "https://www.mthien.com",
+      "lyric_mode": "text",
+      "user_agent": "msearch/0.1",
+      "sitemap_urls": ["https://www.mthien.com/sitemap.xml"],
+      "pages": "^/thanhca/bai/[a-z0-9]+(-[a-z0-9]+)*\\.html$",
+      "content": [".album-facts"],
+      "exclude": ["dt"],
+      "title": [".hymn-hero h1"],
+      "assets": [
+        {"type": "pdf", "tag": "a", "within": [".hymn-actions"], "url": "^https://www\\.mthien\\.com/music_sheets/church/pdf/[A-Za-z0-9_.-]+\\.pdf$"}
+      ]
     }
   ]
 }

@@ -23,6 +23,10 @@ const (
 	thanhcaOrigin         = "https://thanhca.id.vn"
 	thanhcaSitemapURL     = "https://thanhca.id.vn/sitemap.xml"
 	thanhcaMaxPages       = 2000
+	mthienID              = "mthien"
+	mthienOrigin          = "https://www.mthien.com"
+	mthienSitemapURL      = "https://www.mthien.com/sitemap.xml"
+	mthienPDFURL          = "https://www.mthien.com/music_sheets/church/pdf/Yesu_Yesu.pdf"
 )
 
 func TestRealSourcesConfig(t *testing.T) {
@@ -30,22 +34,22 @@ func TestRealSourcesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Sources) != 4 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID || cfg.Sources[2].ID != thanhcavietID || cfg.Sources[3].ID != thanhcaID {
-		t.Fatalf("sources = %+v, want [%s, %s, %s, %s]", cfg.Sources, truongcaID, dieucaID, thanhcavietID, thanhcaID)
+	if len(cfg.Sources) != 5 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID || cfg.Sources[2].ID != thanhcavietID || cfg.Sources[3].ID != thanhcaID || cfg.Sources[4].ID != mthienID {
+		t.Fatalf("sources = %+v, want [%s, %s, %s, %s, %s]", cfg.Sources, truongcaID, dieucaID, thanhcavietID, thanhcaID, mthienID)
 	}
-	tc, dc, th, tv := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2], cfg.Sources[3]
-	for _, src := range []config.Source{tc, dc, th, tv} {
+	tc, dc, th, tv, mt := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2], cfg.Sources[3], cfg.Sources[4]
+	for _, src := range []config.Source{tc, dc, th, tv, mt} {
 		if src.LyricMode != config.LyricModeText || src.UserAgent != realUserAgent {
 			t.Fatalf("source %s: lyric mode %q, user agent %q", src.ID, src.LyricMode, src.UserAgent)
 		}
 	}
-	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin || tv.Origin != thanhcaOrigin {
-		t.Fatalf("origins = %q, %q, %q, %q", tc.Origin, dc.Origin, th.Origin, tv.Origin)
+	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin || tv.Origin != thanhcaOrigin || mt.Origin != mthienOrigin {
+		t.Fatalf("origins = %q, %q, %q, %q, %q", tc.Origin, dc.Origin, th.Origin, tv.Origin, mt.Origin)
 	}
 	if len(tv.SitemapURLs) != 1 || tv.SitemapURLs[0] != thanhcaSitemapURL || tv.MaxPages != thanhcaMaxPages || !tv.JSONLD {
 		t.Fatalf("thanhcaidvn sitemap_urls = %v, max_pages = %d, json_ld = %v", tv.SitemapURLs, tv.MaxPages, tv.JSONLD)
 	}
-	for _, src := range []config.Source{tc, dc} {
+	for _, src := range []config.Source{tc, dc, mt} {
 		if src.Skip != nil || src.MaxPages != 0 {
 			t.Fatalf("source %s: skip %v, max_pages %d; want neither", src.ID, src.Skip, src.MaxPages)
 		}
@@ -177,6 +181,51 @@ func TestRealSourcesConfig(t *testing.T) {
 	for _, c := range thanhcaCases {
 		if got := linkRules(tv).Classify(thanhcaOrigin + c.path); got != c.want {
 			t.Errorf("thanhcaidvn %s classified as %v, want %v", c.path, got, c.want)
+		}
+	}
+
+	if len(mt.SitemapURLs) != 1 || mt.SitemapURLs[0] != mthienSitemapURL || mt.Sitemaps != "" {
+		t.Fatalf("mthien sitemap_urls = %v, sitemaps = %q", mt.SitemapURLs, mt.Sitemaps)
+	}
+	if len(mt.Seeds) != 0 || mt.Follow != nil {
+		t.Fatalf("mthien seeds = %v, follow = %v; want neither", mt.Seeds, mt.Follow)
+	}
+	assertSelectors(t, "mthien content", mt.Content, ".album-facts")
+	assertSelectors(t, "mthien exclude", mt.Exclude, "dt")
+	if len(mt.Title) != 1 || mt.Title[0].String() != ".hymn-hero h1" {
+		t.Fatalf("mthien title rules = %v; want [.hymn-hero h1]", mt.Title)
+	}
+	if len(mt.Assets) != 1 || len(mt.AssetHosts) != 0 {
+		t.Fatalf("mthien assets = %d, hosts = %v; want 1 rule and no hosts", len(mt.Assets), mt.AssetHosts)
+	}
+	pdf := mt.Assets[0]
+	if pdf.Type != config.AssetTypePDF || pdf.Tag != "a" || pdf.Drive || len(pdf.Within) != 1 || pdf.Within[0].String() != ".hymn-actions" {
+		t.Fatalf("mthien asset rule = %+v; want pdf a within .hymn-actions", pdf)
+	}
+	if !pdf.URL.MatchString(mthienPDFURL) {
+		t.Fatalf("mthien asset url pattern %q does not match %q", pdf.URL, mthienPDFURL)
+	}
+	for _, link := range []string{"https://mthien.com/music_sheets/church/pdf/Yesu_Yesu.pdf", mthienPDFURL + "?x=1"} {
+		if pdf.URL.MatchString(link) {
+			t.Errorf("mthien asset url pattern %q matches %q; want no match", pdf.URL, link)
+		}
+	}
+
+	mthienCases := []struct {
+		path string
+		want LinkClass
+	}{
+		{"/thanhca/bai/yesu-yesu.html", LinkPage},
+		{"/thanhca/bai/ben-mang-co-3.html", LinkPage},
+		{"/thanhca/", LinkNone},
+		{"/thanhca/bai/yesu-yesu.html?x=1", LinkNone},
+		{"/hopammau/songs/ao_anh.html", LinkNone},
+		{"/music_sheets/church/pdf/Yesu_Yesu.pdf", LinkNone},
+		{"/", LinkNone},
+	}
+	for _, c := range mthienCases {
+		if got := linkRules(mt).Classify(mthienOrigin + c.path); got != c.want {
+			t.Errorf("mthien %s classified as %v, want %v", c.path, got, c.want)
 		}
 	}
 }
