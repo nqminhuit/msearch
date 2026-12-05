@@ -9,10 +9,6 @@
       "agent": "conductor",
       "start": "read docs/handoff/msearch.md and plan with me",
       "stop": "Bring the board up to date and write the Conductor handoff section, then stop."
-    },
-    {
-      "name": "T21",
-      "start": "/jira-solve T21"
     }
   ]
 }
