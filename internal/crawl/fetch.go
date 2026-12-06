@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"msearch/internal/robots"
@@ -122,18 +123,21 @@ func (e *RobotsError) Unwrap() []error {
 }
 
 // Fetcher is shared by all adapters in one registered run. Fetch calls are
-// serialized. Use a single Fetcher for that run; Close cancels pending work.
+// safe for concurrent use: at most one is in flight per hostname, while different hosts proceed in
+// parallel. Use a single Fetcher for that run; Close cancels pending work.
 type Fetcher struct {
-	store                 *state.Store
-	runID                 string
-	ua                    string
-	product               string
-	origins               map[string][]string
-	dial                  safeDial
-	transport             *http.Transport
-	runCtx                context.Context
-	cancel                context.CancelFunc
-	gate                  chan struct{}
+	store     *state.Store
+	runID     string
+	ua        string
+	product   string
+	origins   map[string][]string
+	dial      safeDial
+	transport *http.Transport
+	runCtx    context.Context
+	cancel    context.CancelFunc
+	// mu guards the maps and fatal below, and gates; never hold it across I/O or waits.
+	mu                    sync.Mutex
+	gates                 map[string]chan struct{}
 	opt                   fetchOptions
 	minSpacing, maxJitter time.Duration
 	attempted             map[string]bool
@@ -222,7 +226,7 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 	dial := &net.Dialer{FallbackDelay: -1}
 	f := &Fetcher{
 		store: store, runID: runID, opt: opt, minSpacing: minSpacing, maxJitter: maxJitter, ua: cfg.UserAgent, product: product,
-		origins: make(map[string][]string), gate: make(chan struct{}, 1),
+		origins: make(map[string][]string), gates: make(map[string]chan struct{}),
 		dial:      safeDial{lookup: resolver.LookupNetIP, dial: dial.DialContext, loopback: opt.loopback, hosts: make(map[string]bool)},
 		attempted: make(map[string]bool), runPolicies: make(map[string]runPolicy), stopped: make(map[string]bool), delays: make(map[string]time.Duration),
 	}
@@ -270,7 +274,7 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 	default:
 		return Result{}, errors.New("crawl: unknown content kind")
 	}
-	ctx, release, err := f.acquire(ctx)
+	ctx, release, err := f.acquire(ctx, requestHost(req.URL))
 	if err != nil {
 		return Result{}, err
 	}
@@ -336,9 +340,74 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 	}
 }
 
-// acquire applies the run deadline and takes the serialization gate. Call the
-// returned func to release both.
-func (f *Fetcher) acquire(ctx context.Context) (context.Context, func(), error) {
+// requestHost is the gate key; an unparsable URL maps to "" and fails later in contentTarget.
+func requestHost(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
+func (f *Fetcher) gate(host string) chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	g, ok := f.gates[host]
+	if !ok {
+		g = make(chan struct{}, 1)
+		f.gates[host] = g
+	}
+	return g
+}
+
+func (f *Fetcher) fatalErr() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.fatal
+}
+
+// setFatal keeps the first fatal error and returns it.
+func (f *Fetcher) setFatal(err error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fatal == nil {
+		f.fatal = err
+	}
+	return f.fatal
+}
+
+func (f *Fetcher) delay(host string) time.Duration {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.delays[host]
+}
+
+func (f *Fetcher) raiseDelay(host string, d time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.delays[host] = max(f.delays[host], d)
+}
+
+func (f *Fetcher) markStopped(host string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stopped[host] = true
+}
+
+func (f *Fetcher) markAttempted(raw string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if v {
+		f.attempted[raw] = true
+	} else {
+		delete(f.attempted, raw)
+	}
+}
+
+// acquire applies the run deadline and takes host's gate. Call the returned
+// func to release both.
+func (f *Fetcher) acquire(ctx context.Context, host string) (context.Context, func(), error) {
+	gate := f.gate(host)
 	deadline, _ := f.runCtx.Deadline()
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	stop := context.AfterFunc(f.runCtx, func() {
@@ -357,9 +426,9 @@ func (f *Fetcher) acquire(ctx context.Context) (context.Context, func(), error) 
 		stop()
 		cancel()
 		return nil, nil, f.runCtx.Err()
-	case f.gate <- struct{}{}:
+	case gate <- struct{}{}:
 	}
-	return ctx, func() { <-f.gate; stop(); cancel() }, nil
+	return ctx, func() { <-gate; stop(); cancel() }, nil
 }
 
 // Deadline is when the run's work deadline expires.
@@ -377,7 +446,7 @@ func (f *Fetcher) InScope(raw string) bool {
 // Sitemaps returns the Sitemap hints of origin's robots policy (nil when robots
 // is missing). The hints are unvalidated; check each with InScope.
 func (f *Fetcher) Sitemaps(ctx context.Context, origin string) ([]string, error) {
-	ctx, release, err := f.acquire(ctx)
+	ctx, release, err := f.acquire(ctx, requestHost(origin))
 	if err != nil {
 		return nil, err
 	}
@@ -404,6 +473,8 @@ func (f *Fetcher) before(ctx context.Context, dst destination) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.fatal != nil {
 		return f.fatal
 	}
@@ -426,7 +497,7 @@ func spacing(delay, floor, jitter time.Duration) time.Duration {
 
 func (f *Fetcher) admit(ctx context.Context, dst destination, expires time.Time, jitter time.Duration) error {
 	limits := *f.opt.limits
-	limits.Spacing = spacing(f.delays[dst.url.Hostname()], f.minSpacing, jitter)
+	limits.Spacing = spacing(f.delay(dst.url.Hostname()), f.minSpacing, jitter)
 	for {
 		if err := f.before(ctx, dst); err != nil {
 			return err

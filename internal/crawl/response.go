@@ -51,7 +51,7 @@ func (f *Fetcher) attempt(ctx context.Context, dst destination, v Validators, li
 	if !expires.IsZero() && !r.began.Before(expires) {
 		return r, errPolicyExpired
 	}
-	if delay := f.delays[dst.url.Hostname()]; delay > math.MaxInt64-r.jitter {
+	if delay := f.delay(dst.url.Hostname()); delay > math.MaxInt64-r.jitter {
 		// time.Duration cannot represent the sum, but time.Time can.
 		if err := f.extendSpacing(dst, r.began.Add(delay).Add(r.jitter)); err != nil {
 			return r, err
@@ -63,14 +63,14 @@ func (f *Fetcher) attempt(ctx context.Context, dst destination, v Validators, li
 	// a slow transaction, dial, or response cannot use up the spacing.
 	defer func() {
 		r.finished = f.opt.now()
-		delay := max(f.minSpacing, f.delays[dst.url.Hostname()])
+		delay := max(f.minSpacing, f.delay(dst.url.Hostname()))
 		if gateErr := f.extendSpacing(dst, r.finished.Add(delay).Add(r.jitter)); gateErr != nil {
 			r.Body = nil
 			err = gateErr
 		}
 	}()
 	defer cancel()
-	f.attempted[dst.url.String()] = true
+	f.markAttempted(dst.url.String(), true)
 	// Direct RoundTrip: no Client redirect logic, cookie jar, or auth logic.
 	resp, err := f.transport.RoundTrip(req.WithContext(reqCtx))
 	if err != nil {
@@ -82,12 +82,11 @@ func (f *Fetcher) attempt(ctx context.Context, dst destination, v Validators, li
 	if until, pause := pauseFor(resp, f.opt.now()); pause {
 		// Do not read the body before persisting throttling/review headers.
 		// A canceled response body must not suppress the durable gate.
-		f.stopped[dst.url.Hostname()] = true
+		f.markStopped(dst.url.Hostname())
 		writeCtx, stop := context.WithTimeout(context.Background(), writeTimeout)
 		defer stop()
 		if err := f.store.PauseHost(writeCtx, r.URL, until); err != nil {
-			f.fatal = fmt.Errorf("%w: cannot persist host pause: %w", ErrRunStopped, err)
-			return r, f.fatal
+			return r, f.setFatal(fmt.Errorf("%w: cannot persist host pause: %w", ErrRunStopped, err))
 		}
 		r.PauseUntil = until
 		return r, nil
@@ -139,10 +138,7 @@ func (f *Fetcher) extendSpacing(dst destination, next time.Time) error {
 	writeCtx, stop := context.WithTimeout(context.Background(), writeTimeout)
 	defer stop()
 	if err := f.store.ExtendHostSpacing(writeCtx, dst.url.String(), next); err != nil {
-		if f.fatal == nil {
-			f.fatal = fmt.Errorf("%w: cannot persist crawl spacing: %w", ErrRunStopped, err)
-		}
-		return f.fatal
+		return f.setFatal(fmt.Errorf("%w: cannot persist crawl spacing: %w", ErrRunStopped, err))
 	}
 	return nil
 }

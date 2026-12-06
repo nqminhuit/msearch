@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -116,6 +117,7 @@ type liveRun struct {
 	logger  *slog.Logger
 	now     func() time.Time
 	sources []*liveSource
+	mu      sync.Mutex // guards sum and classes while source workers run
 	sum     LiveSummary
 	classes [5]int64
 	started time.Time
@@ -285,21 +287,62 @@ func (r *liveRun) run(ctx context.Context, runID string, cfg LiveConfig, opt fet
 	if end, err := r.seed(ctx); end != "" || err != nil {
 		return r.endOf(ctx, end, err)
 	}
-	for {
+	if end, err := r.crawl(ctx); end != "" || err != nil {
+		return end, err
+	}
+	return r.finalOutcome(ctx)
+}
+
+// crawl runs one worker per source; requests to one host stay serialized by the
+// fetcher. The first worker to end the run wins and cancels the others. It
+// returns "" and nil when every worker ran out of due work.
+func (r *liveRun) crawl(parent context.Context) (string, error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	var wg sync.WaitGroup
+	var once sync.Once
+	var runEnd string
+	var runErr error
+	for _, s := range r.sources {
+		if s.stopped {
+			continue
+		}
+		wg.Go(func() {
+			end, err := r.work(ctx, s)
+			if end == "" && err == nil {
+				return
+			}
+			once.Do(func() {
+				runEnd, runErr = r.endOf(parent, end, err)
+				cancel()
+			})
+		})
+	}
+	wg.Wait()
+	return runEnd, runErr
+}
+
+// work processes s's due URLs until it has none, stops, or the run ends.
+func (r *liveRun) work(ctx context.Context, s *liveSource) (string, error) {
+	for !s.stopped {
 		if ctx.Err() != nil {
 			return OutcomeInterrupted, nil
 		}
-		s, u, err := r.nextDue(ctx)
-		if err != nil {
-			return r.endOf(ctx, "", err)
-		}
-		if u == nil {
-			return r.finalOutcome(ctx)
+		u, err := r.nextDueFor(ctx, s)
+		if err != nil || u == nil {
+			return "", err
 		}
 		if end, err := r.process(ctx, s, *u); end != "" || err != nil {
-			return r.endOf(ctx, end, err)
+			return end, err
 		}
 	}
+	return "", nil
+}
+
+func (r *liveRun) add(p *int64, n int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	*p += n
 }
 
 // endOf maps a step's result to the run outcome and error; a failure caused by
@@ -377,7 +420,7 @@ func (r *liveRun) seed(ctx context.Context) (string, error) {
 // the hymn's last success also makes it due now (see hintNewer).
 func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, now, updated time.Time) (int64, error) {
 	if !r.f.InScope(link) {
-		r.sum.Skipped++
+		r.add(&r.sum.Skipped, 1)
 		return 0, nil
 	}
 	prev, readErr := r.store.ReadURL(ctx, link)
@@ -394,7 +437,7 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 			s.hymnURLs, s.hymnsCounted = n, true
 		}
 		if s.hymnURLs >= int64(s.MaxPages) {
-			r.sum.Capped++
+			r.add(&r.sum.Capped, 1)
 			if !s.capLogged {
 				s.capLogged = true
 				r.logger.Info("max_pages reached; new hymn links skipped", "source", s.ID, "max_pages", s.MaxPages)
@@ -409,7 +452,7 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 	}
 	id, err := r.store.QueueURL(ctx, seed)
 	if errors.Is(err, state.ErrURLConflict) {
-		r.sum.Skipped++
+		r.add(&r.sum.Skipped, 1)
 		r.logger.Info("URL already queued for another source or kind; skipped", "source", s.ID, "url", link, "kind", kind)
 		return 0, nil
 	}
@@ -417,7 +460,7 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 		return 0, err
 	}
 	if isNew {
-		r.sum.Queued++
+		r.add(&r.sum.Queued, 1)
 		if kind == state.URLKindHymn && s.hymnsCounted {
 			s.hymnURLs++
 		}
@@ -426,7 +469,7 @@ func (r *liveRun) queue(ctx context.Context, s *liveSource, link, kind string, n
 		if err := r.store.DeferURL(ctx, id, now); err != nil {
 			return 0, err
 		}
-		r.sum.Advanced++
+		r.add(&r.sum.Advanced, 1)
 		r.logger.Debug("newer feed hint; hymn revisit pulled forward", "source", s.ID, "url", link)
 	}
 	return id, nil
@@ -456,6 +499,41 @@ var dueTiers = []duePass{
 	{kinds: []string{""}},
 }
 
+// dueFor returns s's earliest due URL of one tier, or nil.
+func (r *liveRun) dueFor(ctx context.Context, s *liveSource, pass duePass, now time.Time) (*state.URLState, error) {
+	var best *state.URLState
+	for _, k := range pass.kinds {
+		due, err := r.store.DueURLs(ctx, state.DueQuery{Now: now, SourceID: s.ID, Kind: k, NeverFetched: pass.neverFetched, Limit: 1})
+		if err != nil {
+			return nil, err
+		}
+		if len(due) == 0 {
+			continue
+		}
+		u := due[0]
+		if best == nil || earlierDue(u, *best) {
+			best = &u
+		}
+	}
+	return best, nil
+}
+
+func earlierDue(a, b state.URLState) bool {
+	return a.NextFetchAt.Before(b.NextFetchAt) || a.NextFetchAt.Equal(b.NextFetchAt) && a.ID < b.ID
+}
+
+// nextDueFor returns s's earliest due URL from the first tier in dueTiers that has any.
+func (r *liveRun) nextDueFor(ctx context.Context, s *liveSource) (*state.URLState, error) {
+	now := r.now()
+	for _, pass := range dueTiers {
+		u, err := r.dueFor(ctx, s, pass, now)
+		if err != nil || u != nil {
+			return u, err
+		}
+	}
+	return nil, nil
+}
+
 // nextDue returns the earliest due URL across sources that are not stopped,
 // taken from the first tier in dueTiers that has any.
 func (r *liveRun) nextDue(ctx context.Context) (*liveSource, *state.URLState, error) {
@@ -467,19 +545,12 @@ func (r *liveRun) nextDue(ctx context.Context) (*liveSource, *state.URLState, er
 			if s.stopped {
 				continue
 			}
-			for _, k := range pass.kinds {
-				due, err := r.store.DueURLs(ctx, state.DueQuery{Now: now, SourceID: s.ID, Kind: k, NeverFetched: pass.neverFetched, Limit: 1})
-				if err != nil {
-					return nil, nil, err
-				}
-				if len(due) == 0 {
-					continue
-				}
-				u := due[0]
-				if best == nil || u.NextFetchAt.Before(best.NextFetchAt) ||
-					u.NextFetchAt.Equal(best.NextFetchAt) && u.ID < best.ID {
-					best, bestSrc = &u, s
-				}
+			u, err := r.dueFor(ctx, s, pass, now)
+			if err != nil {
+				return nil, nil, err
+			}
+			if u != nil && (best == nil || earlierDue(*u, *best)) {
+				best, bestSrc = u, s
 			}
 		}
 		if best != nil {
@@ -585,7 +656,7 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		current := u.ParserVersion == s.parserVersion && u.ContentHash != "" && !u.LastSuccessAt.IsZero()
 		if current && r.hintUnchanged(u) {
 			// Nothing was fetched, so only the schedule moves; history stays as the last real fetch.
-			r.sum.Unchanged++
+			r.add(&r.sum.Unchanged, 1)
 			return "", r.store.DeferURL(ctx, u.ID, r.notBefore(roundUpSecond(r.now().Add(hymnRevisit))))
 		}
 		if current {
@@ -633,9 +704,9 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		return failure(0, backoff(now, u.FailureCount))
 	}
 	s.noResponse = 0
-	r.sum.Fetched++
+	r.add(&r.sum.Fetched, 1)
 	if n := responseStatus(res.Status); n != 0 {
-		r.classes[n/100-1]++
+		r.add(&r.classes[n/100-1], 1)
 	}
 	switch {
 	case !res.PauseUntil.IsZero():
@@ -650,7 +721,7 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		if res.Validators.URL == u.URL {
 			out.ETag, out.LastModified = res.Validators.ETag, res.Validators.LastModified
 		}
-		r.sum.NotModified++
+		r.add(&r.sum.NotModified, 1)
 		return "", record(out)
 	case res.Status != http.StatusOK || err != nil:
 		return failure(responseStatus(res.Status), backoff(now, u.FailureCount))
@@ -670,7 +741,7 @@ func (r *liveRun) hintUnchanged(u state.URLState) bool {
 // handleOK stores a 200 response according to the queued URL's kind.
 func (r *liveRun) handleOK(ctx context.Context, s *liveSource, u state.URLState, res Result, now time.Time) error {
 	parserFailure := func(id int64, cause error) error {
-		r.sum.ParserFailures++
+		r.add(&r.sum.ParserFailures, 1)
 		r.logger.Warn("response could not be parsed", "source", s.ID, "url", res.URL, "error", cause)
 		return r.store.RecordFetch(ctx, id, state.FetchOutcome{Kind: state.FetchParserFailure, HTTPStatus: http.StatusOK,
 			FetchedAt: now, NextFetchAt: r.notBefore(backoff(now, u.FailureCount))})
@@ -695,7 +766,7 @@ func (r *liveRun) handleOK(ctx context.Context, s *liveSource, u state.URLState,
 			}
 		}
 	} else {
-		r.sum.Skipped++
+		r.add(&r.sum.Skipped, 1)
 	}
 	return r.store.RecordFetch(ctx, u.ID, state.FetchOutcome{Kind: state.FetchFailure, FetchedAt: now,
 		NextFetchAt: roundUpSecond(now.Add(deniedRevisit))})
@@ -717,7 +788,7 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 		return parserFailure(id, err)
 	}
 	if page.Fallback {
-		r.sum.Fallbacks++
+		r.add(&r.sum.Fallbacks, 1)
 		r.logger.Warn("content selectors matched nothing (template drift?)", "source", s.ID, "url", res.URL)
 	}
 	if page.TitleFallback {
@@ -733,7 +804,7 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 	if err != nil {
 		return err
 	}
-	r.sum.Saved++
+	r.add(&r.sum.Saved, 1)
 	return nil
 }
 
@@ -754,7 +825,7 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 		if err != nil {
 			return parserFailure(u.ID, err)
 		}
-		r.sum.Skipped += int64(found.Skipped)
+		r.add(&r.sum.Skipped, int64(found.Skipped))
 		for _, l := range found.Follow {
 			links = append(links, discovered{url: l, kind: state.URLKindListing})
 		}
@@ -766,7 +837,7 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 		if err != nil {
 			return parserFailure(u.ID, err)
 		}
-		r.sum.Skipped += int64(found.Skipped)
+		r.add(&r.sum.Skipped, int64(found.Skipped))
 		for _, l := range found.Sitemaps {
 			links = append(links, discovered{url: l.URL, kind: state.URLKindSitemap})
 		}
@@ -778,7 +849,7 @@ func (r *liveRun) handleDiscovery(ctx context.Context, s *liveSource, u state.UR
 			case sources.LinkFollow:
 				links = append(links, discovered{url: l.URL, kind: state.URLKindListing})
 			default:
-				r.sum.Skipped++
+				r.add(&r.sum.Skipped, 1)
 			}
 		}
 		if len(links) == 0 && found.Skipped > 0 {
