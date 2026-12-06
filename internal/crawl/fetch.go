@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,12 +151,14 @@ type Fetcher struct {
 
 type fetchOptions struct {
 	loopback netip.AddrPort
-	now      func() time.Time
-	wait     func(context.Context, time.Duration) error
-	jitter   func() time.Duration
-	limits   *state.RequestLimits // caps only; production always uses the defaults
-	request  time.Duration
-	run      time.Duration
+	// Private test seam for multi-host tests; production leaves it empty.
+	extraLoopbacks []netip.AddrPort
+	now            func() time.Time
+	wait           func(context.Context, time.Duration) error
+	jitter         func() time.Duration
+	limits         *state.RequestLimits // caps only; production always uses the defaults
+	request        time.Duration
+	run            time.Duration
 }
 
 // NewFetcher starts the work deadline. Call immediately after StartRun, with
@@ -189,6 +192,16 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 	}
 	if opt.loopback.IsValid() && (!opt.loopback.Addr().IsLoopback() || opt.loopback.Port() == 0) {
 		return nil, errors.New("crawl: invalid test listener pin")
+	}
+	seenPins := map[netip.AddrPort]bool{}
+	if opt.loopback.IsValid() {
+		seenPins[opt.loopback] = true
+	}
+	for _, pin := range opt.extraLoopbacks {
+		if !pin.IsValid() || !pin.Addr().IsLoopback() || pin.Port() == 0 || seenPins[pin] {
+			return nil, errors.New("crawl: invalid test listener pin")
+		}
+		seenPins[pin] = true
 	}
 	if opt.now == nil {
 		opt.now = time.Now
@@ -227,7 +240,7 @@ func newFetcherWithOptions(ctx context.Context, store *state.Store, runID string
 	f := &Fetcher{
 		store: store, runID: runID, opt: opt, minSpacing: minSpacing, maxJitter: maxJitter, ua: cfg.UserAgent, product: product,
 		origins: make(map[string][]string), gates: make(map[string]chan struct{}),
-		dial:      safeDial{lookup: resolver.LookupNetIP, dial: dial.DialContext, loopback: opt.loopback, hosts: make(map[string]bool)},
+		dial:      safeDial{lookup: resolver.LookupNetIP, dial: dial.DialContext, loopback: opt.loopback, extraLoopbacks: slices.Clone(opt.extraLoopbacks), hosts: make(map[string]bool)},
 		attempted: make(map[string]bool), runPolicies: make(map[string]runPolicy), stopped: make(map[string]bool), delays: make(map[string]time.Duration),
 	}
 	for _, origin := range cfg.Origins {
