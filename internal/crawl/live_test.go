@@ -2033,14 +2033,14 @@ func nextDueRun(t *testing.T, s *state.Store, now time.Time, srcs ...LiveSource)
 	return r
 }
 
-func wantNextDue(t *testing.T, r *liveRun, want string) {
+func wantNextDue(t *testing.T, r *liveRun, src *liveSource, want string) {
 	t.Helper()
-	_, u, err := r.nextDue(t.Context())
+	u, err := r.nextDueFor(t.Context(), src)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if u == nil || u.URL != want {
-		t.Fatalf("nextDue = %+v, want %s", u, want)
+		t.Fatalf("nextDueFor = %+v, want %s", u, want)
 	}
 }
 
@@ -2070,34 +2070,30 @@ func TestNextDueFetchesNeverFetchedBeforeRevisit(t *testing.T) {
 	fetchedHymn(t, s, liveSourceID, revisit, now.Add(-49*time.Hour), now.Add(-48*time.Hour))
 	enqueueURL(t, s, state.URLSeed{SourceID: liveSourceID, URL: never, Kind: state.URLKindHymn,
 		DiscoveredAt: now, NextFetchAt: now.Add(-time.Hour)})
-	wantNextDue(t, r, never)
+	wantNextDue(t, r, r.sources[0], never)
 
 	fetchedHymn(t, s, liveSourceID, never, now, now.Add(24*time.Hour))
-	wantNextDue(t, r, revisit)
+	wantNextDue(t, r, r.sources[0], revisit)
 
 	sitemap := nextDueOrigin + "/sitemap.xml"
 	enqueueURL(t, s, state.URLSeed{SourceID: liveSourceID, URL: sitemap, Kind: state.URLKindSitemap,
 		DiscoveredAt: now, NextFetchAt: now.Add(-30 * time.Minute)})
-	wantNextDue(t, r, sitemap)
+	wantNextDue(t, r, r.sources[0], sitemap)
 }
 
-func TestNextDueCrossSourceSkipsStoppedSources(t *testing.T) {
+// Each source's nextDueFor sees only its own queue; skipping stopped sources is work's job.
+func TestNextDueIsIndependentPerSource(t *testing.T) {
 	now := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	const xOrigin, yOrigin = "https://x-nextdue.invalid", "https://y-nextdue.invalid"
 	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
 	x := LiveSource{ID: "x", Origin: xOrigin, LyricMode: config.LyricModeText, ConfigHash: liveHash}
 	y := LiveSource{ID: "y", Origin: yOrigin, LyricMode: config.LyricModeText, ConfigHash: liveHash}
 	r := nextDueRun(t, s, now, x, y)
-	yLive := r.sources[1]
 	revisit := xOrigin + hymnPrefix + "1"
 	never := yOrigin + hymnPrefix + "1"
 	fetchedHymn(t, s, "x", revisit, now.Add(-49*time.Hour), now.Add(-48*time.Hour))
 	enqueueURL(t, s, state.URLSeed{SourceID: "y", URL: never, Kind: state.URLKindHymn,
 		DiscoveredAt: now, NextFetchAt: now.Add(-time.Hour)})
-	wantNextDue(t, r, never)
-
-	yLive.stopped = true
-	enqueueURL(t, s, state.URLSeed{SourceID: "y", URL: yOrigin + "/sitemap.xml", Kind: state.URLKindSitemap,
-		DiscoveredAt: now, NextFetchAt: now.Add(-30 * time.Minute)})
-	wantNextDue(t, r, revisit)
+	wantNextDue(t, r, r.sources[0], revisit)
+	wantNextDue(t, r, r.sources[1], never)
 }
