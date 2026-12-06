@@ -23,15 +23,23 @@ import (
 const testAgent = "FixtureCrawler/0.1 (+offline local fixture)"
 
 type fetchTestClock struct {
+	mu    sync.Mutex // guards time and waits; parallel source workers call now and wait
 	time  time.Time
 	waits []time.Duration
 }
 
-func (c *fetchTestClock) now() time.Time { return c.time }
+func (c *fetchTestClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.time
+}
+
 func (c *fetchTestClock) wait(ctx context.Context, d time.Duration) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.waits = append(c.waits, d)
 	c.time = c.time.Add(d)
 	return nil

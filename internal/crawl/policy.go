@@ -54,7 +54,10 @@ func (f *Fetcher) cachedPolicy(entry state.RobotsCache) robotsPolicy {
 }
 
 func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy, error) {
-	if rp, ok := f.runPolicies[target.origin]; ok && f.opt.now().Before(rp.receivedAt.Add(minRunRobotsAge)) {
+	f.mu.Lock()
+	rp, ok := f.runPolicies[target.origin]
+	f.mu.Unlock()
+	if ok && f.opt.now().Before(rp.receivedAt.Add(minRunRobotsAge)) {
 		p := rp.policy
 		p.expires = rp.receivedAt.Add(minRunRobotsAge)
 		return p, nil
@@ -71,7 +74,7 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 	}
 	old := f.cachedPolicy(entry)
 	host := target.url.Hostname()
-	f.delays[host] = max(f.delays[host], old.rules.CrawlDelay())
+	f.raiseDelay(host, old.rules.CrawlDelay())
 	if old.usable() && old.expires.After(now) && !entry.FetchedAt.After(now) &&
 		old.expires.Sub(entry.FetchedAt) <= maxRobotsAge {
 		return old, nil
@@ -84,9 +87,9 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 		v.ETag, v.LastModified = entry.ETag, entry.LastModified
 	}
 	// The previous robots fetch of this run is expired; a refetch must be allowed.
-	delete(f.attempted, robotsURL.String())
+	f.markAttempted(robotsURL.String(), false)
 	r, fetchErr := f.attempt(ctx, dst, v, robots.MaxBodyBytes, []string{"text/plain"}, time.Time{})
-	if r.finished.IsZero() || f.fatal != nil {
+	if r.finished.IsZero() || f.fatalErr() != nil {
 		// No I/O attempted (budget, spacing, same-run stop, etc.), or a
 		// failed durable safety write. Do not replace the cache outcome.
 		return robotsPolicy{}, &RobotsError{Status: r.Status, Cause: fetchErr}
@@ -122,14 +125,14 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 		return robotsPolicy{}, &RobotsError{Status: r.Status, RetryAt: entry.NextRetryAt,
 			Review: verdict == robots.FetchPauseReview, Cause: fetchErr}
 	}
-	if delay := p.rules.CrawlDelay(); delay > max(f.delays[host], f.minSpacing) {
+	if delay := p.rules.CrawlDelay(); delay > max(f.delay(host), f.minSpacing) {
 		// The completed attempt was paced with the previously known delay.
 		// Extend from completion even if this new policy isn't cached.
 		if err := f.extendSpacing(dst, r.finished.Add(delay).Add(r.jitter)); err != nil {
 			return robotsPolicy{}, err
 		}
 	}
-	f.delays[host] = max(f.delays[host], p.rules.CrawlDelay())
+	f.raiseDelay(host, p.rules.CrawlDelay())
 	now = f.opt.now()
 	ttl, noStore := robotsFreshness(r.header, now)
 	if verdict == robots.FetchRetainCached {
@@ -150,7 +153,9 @@ func (f *Fetcher) policy(ctx context.Context, target destination) (robotsPolicy,
 	// A short-lived or no-store policy is reused in memory for minRunRobotsAge
 	// but never persisted. Otherwise don't pace past the advertised expiry.
 	if ttl < minRunRobotsAge {
+		f.mu.Lock()
 		f.runPolicies[target.origin] = runPolicy{policy: p, receivedAt: now}
+		f.mu.Unlock()
 		p.expires = now.Add(minRunRobotsAge)
 	} else {
 		p.expires = now.Add(ttl)
@@ -162,8 +167,7 @@ func (f *Fetcher) saveRobots(entry state.RobotsCache) error {
 	ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 	defer cancel()
 	if err := f.store.SaveRobots(ctx, entry); err != nil {
-		f.fatal = fmt.Errorf("%w: cannot persist robots check: %w", ErrRunStopped, err)
-		return f.fatal
+		return f.setFatal(fmt.Errorf("%w: cannot persist robots check: %w", ErrRunStopped, err))
 	}
 	return nil
 }

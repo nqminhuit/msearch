@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -19,7 +20,9 @@ type safeDial struct {
 	lookup   func(context.Context, string, string) ([]netip.Addr, error)
 	dial     func(context.Context, string, string) (net.Conn, error)
 	loopback netip.AddrPort // private test seam; production always leaves it invalid
-	hosts    map[string]bool
+	// Additional private test pins; production leaves it empty.
+	extraLoopbacks []netip.AddrPort
+	hosts          map[string]bool
 }
 
 func (d safeDial) hostPermitted(dst destination) bool {
@@ -32,7 +35,14 @@ func (d safeDial) hostPermitted(dst destination) bool {
 }
 
 func (d safeDial) permittedIP(ip netip.Addr, port string) bool {
-	return (d.loopback.IsValid() && ip == d.loopback.Addr() && port == strconv.Itoa(int(d.loopback.Port()))) || publicIP(ip)
+	return d.pinned(ip, port) || publicIP(ip)
+}
+
+func (d safeDial) pinned(ip netip.Addr, port string) bool {
+	match := func(pin netip.AddrPort) bool {
+		return pin.IsValid() && ip == pin.Addr() && port == strconv.Itoa(int(pin.Port()))
+	}
+	return match(d.loopback) || slices.ContainsFunc(d.extraLoopbacks, match)
 }
 
 func (d safeDial) connect(ctx context.Context, network, addr string) (net.Conn, error) {
