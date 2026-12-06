@@ -534,32 +534,6 @@ func (r *liveRun) nextDueFor(ctx context.Context, s *liveSource) (*state.URLStat
 	return nil, nil
 }
 
-// nextDue returns the earliest due URL across sources that are not stopped,
-// taken from the first tier in dueTiers that has any.
-func (r *liveRun) nextDue(ctx context.Context) (*liveSource, *state.URLState, error) {
-	now := r.now()
-	for _, pass := range dueTiers {
-		var best *state.URLState
-		var bestSrc *liveSource
-		for _, s := range r.sources {
-			if s.stopped {
-				continue
-			}
-			u, err := r.dueFor(ctx, s, pass, now)
-			if err != nil {
-				return nil, nil, err
-			}
-			if u != nil && (best == nil || earlierDue(*u, *best)) {
-				best, bestSrc = u, s
-			}
-		}
-		if best != nil {
-			return bestSrc, best, nil
-		}
-	}
-	return nil, nil, nil
-}
-
 // finalOutcome is called when no running source has due URLs.
 func (r *liveRun) finalOutcome(ctx context.Context) (string, error) {
 	now := r.now()
