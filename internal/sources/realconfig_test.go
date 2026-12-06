@@ -17,12 +17,12 @@ const (
 	thanhcavietOrigin     = "https://thanhcaviet.com"
 	dieucaSitemapURL      = "https://www.dieuca.net/sitemap.xml"
 	thanhcavietSitemapURL = "https://thanhcaviet.com/sitemap_index.xml"
-	thanhcavietMaxPages   = 2000
+	thanhcavietMaxPages   = 6000
 	thanhcavietScoreURL   = "https://thanhcaviet.com/wp-content/uploads/2026/10/den-voi-long-chua-thuong-xot-2.jpg"
 	thanhcaID             = "thanhcaidvn"
 	thanhcaOrigin         = "https://thanhca.id.vn"
 	thanhcaSitemapURL     = "https://thanhca.id.vn/sitemap.xml"
-	thanhcaMaxPages       = 2000
+	thanhcaMaxPages       = 6000
 	mthienID              = "mthien"
 	mthienOrigin          = "https://www.mthien.com"
 	mthienSitemapURL      = "https://www.mthien.com/sitemap.xml"
