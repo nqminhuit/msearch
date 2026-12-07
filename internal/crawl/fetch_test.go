@@ -263,6 +263,38 @@ func TestRedirectLimitAndRejectedTargets(t *testing.T) {
 	}
 }
 
+func TestRejectedRedirectErrorOmitsLocationQuery(t *testing.T) {
+	srv, cfg, _, opt := offlineFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/robots.txt" {
+			fixtureRobots(w, "User-agent: *\n")
+			return
+		}
+		w.Header().Set("Location", "https://www.google.com/sorry/index?continue=a&q=b")
+		w.WriteHeader(http.StatusFound)
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+	f := testFetcher(t, s, "run", cfg, opt)
+	_, err := fetchHTML(t, f, srv.URL+"/approved/start")
+	if !errors.Is(err, ErrRedirect) || !errors.Is(err, ErrDestination) {
+		t.Fatalf("error %v, want ErrRedirect and ErrDestination", err)
+	}
+	if !strings.Contains(err.Error(), "(location https://www.google.com/sorry/index)") || strings.Contains(err.Error(), "continue=") {
+		t.Fatalf("error %q does not carry the redacted location", err)
+	}
+}
+
+func TestRedactLocation(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://www.google.com/sorry/index?continue=a&q=b", "https://www.google.com/sorry/index"},
+		{"https://example.invalid/a#frag", "https://example.invalid/a"},
+		{"http://[::1", "unparsable"},
+	} {
+		if got := redactLocation(tc.in); got != tc.want {
+			t.Errorf("redactLocation(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestConditionalValidatorUsesOnlyExplicitURLOnRedirect(t *testing.T) {
 	const etag = `W/"offline"`
 	const modified = "Wed, 21 Oct 2015 07:28:00 GMT"

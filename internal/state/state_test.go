@@ -3,11 +3,13 @@ package state
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mattn/go-sqlite3"
 
@@ -327,5 +329,62 @@ func TestMigrateListedUpdatedKeepsVersionFourURLs(t *testing.T) {
 	got := mustURL(t, store, url)
 	if !got.ListedUpdatedAt.IsZero() || !got.ListedSeenAt.IsZero() {
 		t.Fatalf("migrated URL has listed hints: %+v", got)
+	}
+}
+
+func TestMigrateRescheduleRedirectDenials(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := migrate(ctx, db, statemigrations.Scripts()[:6]); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `INSERT INTO sources (id, origin, enabled, config_hash, lyric_mode)
+		VALUES ('synthetic', 'https://offline.invalid', 1, 'fixture-config-v1', 'text')`)
+	now := time.Now()
+	in30d := now.Add(30 * 24 * time.Hour).Unix()
+	in2h := now.Add(2 * time.Hour).Unix()
+	cases := []struct {
+		name       string
+		status     string
+		kind       string
+		httpStatus any
+		next       int64
+		due        bool
+	}{
+		{"pending rejected redirect is due", "pending", "failure", nil, in30d, true},
+		{"active rejected redirect is due", "active", "failure", nil, in30d, true},
+		{"short backoff is kept", "pending", "failure", nil, in2h, false},
+		{"failure with HTTP status is kept", "pending", "failure", 302, in30d, false},
+		{"successful fetch is kept", "active", "success", 200, in30d, false},
+		{"blocked URL is kept", "blocked", "failure", nil, in30d, false},
+	}
+	for i, c := range cases {
+		exec(t, db, `INSERT INTO urls (id, source_id, url, kind, discovered_at, next_fetch_at, status, last_fetch_kind, http_status, failure_count)
+			VALUES (?, 'synthetic', ?, 'hymn', 0, ?, ?, ?, ?, 2)`,
+			i+1, fmt.Sprintf("https://offline.invalid/hymn/%d", i+1), c.next, c.status, c.kind, c.httpStatus)
+	}
+
+	before := time.Now().Unix()
+	openTestStore(t, path)
+	after := time.Now().Unix()
+	if got := integer(t, db, `PRAGMA user_version`); got != len(statemigrations.Scripts()) {
+		t.Fatalf("user_version = %d, want %d", got, len(statemigrations.Scripts()))
+	}
+	for i, c := range cases {
+		next := int64(integer(t, db, fmt.Sprintf(`SELECT next_fetch_at FROM urls WHERE id = %d`, i+1)))
+		if c.due && (next < before || next > after) {
+			t.Errorf("%s: next_fetch_at = %d, want due now (%d..%d)", c.name, next, before, after)
+		}
+		if !c.due && next != c.next {
+			t.Errorf("%s: next_fetch_at = %d, want unchanged %d", c.name, next, c.next)
+		}
+		if failures := integer(t, db, fmt.Sprintf(`SELECT failure_count FROM urls WHERE id = %d`, i+1)); failures != 2 {
+			t.Errorf("%s: failure_count = %d, want 2", c.name, failures)
+		}
 	}
 }
