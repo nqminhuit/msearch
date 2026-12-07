@@ -686,6 +686,103 @@ func TestLiveRejectedRedirectBacksOffInsteadOfDenial(t *testing.T) {
 	wantInterval(t, got, time.Hour)
 }
 
+const botChallengeURL = "https://www.google.com/sorry/index?continue=x&q=y"
+
+// botChallengeSite answers the k-th hymn request (1-based, in arrival order) with a bot challenge when challenged(k) holds.
+func botChallengeSite(t *testing.T, w *wire, paths []string, challenged func(k int) bool) http.HandlerFunc {
+	var calls atomic.Int32
+	pages := make(map[string]http.HandlerFunc, len(paths))
+	for _, p := range paths {
+		pages[p] = func(rw http.ResponseWriter, r *http.Request) {
+			if challenged(int(calls.Add(1))) {
+				respond(http.StatusFound, textHTML, "", "Location", botChallengeURL)(rw, r)
+				return
+			}
+			respond(http.StatusOK, textHTML, hymnHTML("Bài", "Lời ca"))(rw, r)
+		}
+	}
+	return liveSite(t, w, pages)
+}
+
+// botChallengeConfig lifts the default 20 requests per host per run, which robots.txt also counts against,
+// so the challenge threshold is reachable.
+func botChallengeConfig(src LiveSource) LiveConfig {
+	cfg := liveConfig(src)
+	cfg.MaxRequests = 100
+	return cfg
+}
+
+// challengedCount counts paths whose last fetch was a rejected redirect, as a bot challenge is recorded.
+func challengedCount(t *testing.T, s *state.Store, base string, paths []string) int {
+	t.Helper()
+	n := 0
+	for _, p := range paths {
+		if got := urlAt(t, s, base+p); got.LastFetchKind == state.FetchFailure && got.HTTPStatus == http.StatusFound {
+			n++
+		}
+	}
+	return n
+}
+
+func TestLiveBotChallengesStopSourceForRun(t *testing.T) {
+	w := &wire{}
+	paths := hymnPaths(30)
+	challenged := func(int) bool { return true }
+	base, _, opt := liveFixture(t, func(string) http.HandlerFunc {
+		return botChallengeSite(t, w, paths, challenged)
+	})
+	path := filepath.Join(t.TempDir(), stateFile)
+	s := testStore(t, path)
+	cfg := botChallengeConfig(fixtureSource(base, paths...))
+	cfg.MaxDuration = shortRun
+	sum, err := runLive(t.Context(), s, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), opt)
+	if err != nil || sum.Outcome != OutcomeSourcesStopped {
+		t.Fatalf("summary %+v, %v", sum, err)
+	}
+	fetched := 0
+	for _, p := range paths {
+		if !urlAt(t, s, base+p).LastFetchAt.IsZero() {
+			fetched++
+		}
+	}
+	if fetched != 20 || w.hymnHits() != 20 || challengedCount(t, s, base, paths) != 20 {
+		t.Fatalf("fetched %d, wire hits %d, challenged %d; want 20 each", fetched, w.hymnHits(), challengedCount(t, s, base, paths))
+	}
+	wantOutcome(t, path, OutcomeSourcesStopped)
+}
+
+func TestLiveMinorityBotChallengesKeepCrawling(t *testing.T) {
+	w := &wire{}
+	paths := hymnPaths(50)
+	challenged := func(k int) bool { return k%5 == 1 || k%5 == 2 }
+	base, _, opt := liveFixture(t, func(string) http.HandlerFunc {
+		return botChallengeSite(t, w, paths, challenged)
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := botChallengeConfig(fixtureSource(base, paths...))
+	mustRun(t, s, cfg, opt)
+	if w.hymnHits() != 50 || challengedCount(t, s, base, paths) != 20 || len(activeHymns(t, s)) != 30 {
+		t.Fatalf("hymn hits %d, challenged %d, active %d; want 50, 20, 30",
+			w.hymnHits(), challengedCount(t, s, base, paths), len(activeHymns(t, s)))
+	}
+}
+
+func TestLiveBotChallengesBelowThresholdKeepCrawling(t *testing.T) {
+	w := &wire{}
+	paths := hymnPaths(25)
+	challenged := func(k int) bool { return k <= 19 }
+	base, _, opt := liveFixture(t, func(string) http.HandlerFunc {
+		return botChallengeSite(t, w, paths, challenged)
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := botChallengeConfig(fixtureSource(base, paths...))
+	mustRun(t, s, cfg, opt)
+	if w.hymnHits() != 25 || challengedCount(t, s, base, paths) != 19 || len(activeHymns(t, s)) != 6 {
+		t.Fatalf("hymn hits %d, challenged %d, active %d; want 25, 19, 6",
+			w.hymnHits(), challengedCount(t, s, base, paths), len(activeHymns(t, s)))
+	}
+}
+
 func TestLiveMissingContentSelectorFallsBackWithWarning(t *testing.T) {
 	w := &wire{}
 	var logs bytes.Buffer

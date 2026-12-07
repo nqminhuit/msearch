@@ -283,6 +283,53 @@ func TestRejectedRedirectErrorOmitsLocationQuery(t *testing.T) {
 	}
 }
 
+func TestBotChallenge(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"https://www.google.com/sorry/index?continue=x&q=y", true},
+		{"https://WWW.Google.com/sorry/index", true},
+		{"https://www.google.com/search?q=x", false},
+		{"https://example.com/sorry/index", false},
+		{"http://[::1", false},
+	} {
+		if got := botChallenge(tc.in); got != tc.want {
+			t.Errorf("botChallenge(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestRedirectToBotChallengeIsWrapped(t *testing.T) {
+	for _, tc := range []struct {
+		name, location string
+		challenge      bool
+	}{
+		{"challenge", botChallengeURL, true},
+		{"off-scope", "https://example.org/elsewhere", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, cfg, _, opt := offlineFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/robots.txt" {
+					fixtureRobots(w, "User-agent: *\n")
+					return
+				}
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(http.StatusFound)
+			})
+			s := testStore(t, filepath.Join(t.TempDir(), "state.sqlite"))
+			f := testFetcher(t, s, "run", cfg, opt)
+			_, err := fetchHTML(t, f, srv.URL+"/approved/start")
+			if !errors.Is(err, ErrRedirect) || errors.Is(err, ErrBotChallenge) != tc.challenge {
+				t.Fatalf("error %v, want ErrRedirect and ErrBotChallenge=%v", err, tc.challenge)
+			}
+			if tc.challenge && !errors.Is(err, ErrDestination) {
+				t.Fatalf("error %v, want ErrDestination for a bot challenge", err)
+			}
+		})
+	}
+}
+
 func TestRedactLocation(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"https://www.google.com/sorry/index?continue=a&q=b", "https://www.google.com/sorry/index"},
