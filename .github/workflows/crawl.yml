@@ -122,6 +122,14 @@ jobs:
           msg="Chain limit reached after link $CHAIN. The crawl state is saved in the cache and a partial index was published. Continue with 'gh workflow run crawl.yml' for a new chain now, or 'gh variable set CRAWL_SCHEDULE --body on' so the 6-hourly schedule continues it."
           echo "::notice::$msg"
           echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+      - name: Sources stopped notice
+        if: success() && steps.crawl.outputs.action == 'partial'
+        env:
+          REASON: ${{ steps.crawl.outputs.reason }}
+        run: |
+          msg="Crawl ended with stopped sources: ${REASON#sources stopped: }. A partial index was published; the next scheduled run retries them."
+          echo "::warning::$msg"
+          echo "$msg" >>"$GITHUB_STEP_SUMMARY"
       - name: Stop
         if: success() && steps.crawl.outputs.action == 'stop'
         env:
