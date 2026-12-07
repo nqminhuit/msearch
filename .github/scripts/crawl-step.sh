@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one crawl link and decides the next action (continue, publish, limit or stop).
+# Runs one crawl link and decides the next action (continue, publish, partial, limit or stop).
 set -euo pipefail
 
 : "${STATE_DIR:?}" "${MAX_DURATION:?}" "${MIN_SPACING:?}" "${CHAIN:?}" "${MAX_CHAIN:?}"
@@ -21,8 +21,12 @@ before=$(run_count)
 # Written early so the state is still cached if this step is cancelled by its timeout.
 if [ -f "$db" ]; then echo "state_exists=true" >>"$out"; fi
 
+# The log is kept to name stopped sources later; the output still streams to the job log.
+log=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/hymncrawl-log.XXXXXX")
+trap 'rm -f "$log"' EXIT
+
 status=0
-"$HYMNCRAWL" -config config/sources.json -state "$db" -max-requests 20000 -max-duration "$MAX_DURATION" -min-spacing "$MIN_SPACING" || status=$?
+"$HYMNCRAWL" -config config/sources.json -state "$db" -max-requests 20000 -max-duration "$MAX_DURATION" -min-spacing "$MIN_SPACING" 2>&1 | tee "$log" || status=${PIPESTATUS[0]}
 
 if [ -f "$db" ]; then echo "state_exists=true" >>"$out"; else echo "state_exists=false" >>"$out"; fi
 
@@ -55,6 +59,17 @@ else
       else
         action="continue"
         index="partial"
+      fi
+      ;;
+    sources-stopped)
+      if [ "$requests" -eq 0 ]; then
+        reason="no progress: $outcome with 0 requests"
+      else
+        action="partial"
+        index="partial"
+        stopped=$(sed -n 's/.*source stopped for this run source=\([^ ]*\) reason=\([^ ]*\).*/\1 (\2)/p' "$log" \
+          | awk '!seen[$0]++' | paste -sd, - | sed 's/,/, /g')
+        reason="sources stopped: ${stopped:-unknown}"
       fi
       ;;
     *)
