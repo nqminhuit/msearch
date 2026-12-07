@@ -87,6 +87,7 @@ var (
 	ErrHostStopped       = errors.New("crawl: host stopped for this run")
 	ErrRunStopped        = errors.New("crawl: run stopped")
 	ErrRedirect          = errors.New("crawl: redirect rejected")
+	ErrBotChallenge      = errors.New("crawl: redirected to a bot challenge")
 	errPolicyExpired     = errors.New("crawl: robots policy expired during pacing")
 )
 
@@ -344,6 +345,9 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 		}
 		next, err := f.contentTarget(r.location, dst.url)
 		if err != nil {
+			if botChallenge(r.location) {
+				return result, fmt.Errorf("%w: %w: %w (location %s)", ErrRedirect, ErrBotChallenge, err, redactLocation(r.location))
+			}
 			return result, fmt.Errorf("%w: %w (location %s)", ErrRedirect, err, redactLocation(r.location))
 		}
 		if dst.url.Scheme == "https" && next.url.Scheme != "https" {
@@ -351,6 +355,12 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 		}
 		dst = next
 	}
+}
+
+// botChallenge reports whether a redirect location is Google's bot-challenge page.
+func botChallenge(location string) bool {
+	u, err := url.Parse(location)
+	return err == nil && strings.EqualFold(u.Hostname(), "www.google.com") && strings.HasPrefix(u.Path, "/sorry/")
 }
 
 // redactLocation drops the query and fragment so opaque tokens stay out of errors and logs.

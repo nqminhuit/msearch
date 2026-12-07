@@ -37,9 +37,12 @@ const (
 )
 
 const (
-	reasonUnreachable = "unreachable"
-	maxNoResponse     = 3 // consecutive no-response failures that stop a source
-	finishTimeout     = 2 * time.Second
+	reasonUnreachable  = "unreachable"
+	reasonBotChallenge = "bot-challenge"
+	botChallengeMin    = 20  // challenges in a run before a source can stop
+	botChallengeShare  = 0.5 // min share of responses; a share, not a streak, so a minority of challenges keeps crawling
+	maxNoResponse      = 3   // consecutive no-response failures that stop a source
+	finishTimeout      = 2 * time.Second
 
 	hymnRevisit      = 30 * 24 * time.Hour
 	discoveryRevisit = 24 * time.Hour
@@ -106,6 +109,8 @@ type liveSource struct {
 	stopped       bool
 	stopReason    string
 	noResponse    int
+	responses     int   // requests that got an HTTP response this run
+	challenges    int   // responses redirected to a bot challenge this run
 	hymnURLs      int64 // hymn URLs in state, counted once per run when MaxPages > 0
 	hymnsCounted  bool
 	capLogged     bool
@@ -680,6 +685,7 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 	}
 	s.noResponse = 0
 	r.add(&r.sum.Fetched, 1)
+	s.responses++
 	if n := responseStatus(res.Status); n != 0 {
 		r.add(&r.classes[n/100-1], 1)
 	}
@@ -702,7 +708,14 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		if errors.Is(err, ErrRedirect) {
 			r.logger.Warn("redirect rejected; retrying with backoff", "source", s.ID, "url", u.URL, "status", res.Status, "error", err)
 		}
-		return failure(responseStatus(res.Status), backoff(now, u.FailureCount))
+		out, recErr := failure(responseStatus(res.Status), backoff(now, u.FailureCount))
+		if errors.Is(err, ErrBotChallenge) {
+			s.challenges++
+			if s.challenges >= botChallengeMin && float64(s.challenges) >= botChallengeShare*float64(s.responses) {
+				r.stop(s, reasonBotChallenge, time.Time{}, err)
+			}
+		}
+		return out, recErr
 	}
 	return "", r.handleOK(ctx, s, u, res, now)
 }
