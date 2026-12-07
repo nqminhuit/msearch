@@ -664,7 +664,8 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		return "", record(state.FetchOutcome{Kind: state.FetchFailure, HTTPStatus: status, NextFetchAt: r.notBefore(next)})
 	}
 	switch {
-	case errors.Is(err, ErrRobotsDisallowed), errors.Is(err, ErrDestination):
+	// A rejected redirect (e.g. a bot-protection interstitial) is transient, so it takes normal backoff below.
+	case !errors.Is(err, ErrRedirect) && (errors.Is(err, ErrRobotsDisallowed) || errors.Is(err, ErrDestination)):
 		return failure(0, roundUpSecond(now.Add(deniedRevisit)))
 	case errors.Is(err, ErrAlreadyAttempted):
 		return failure(0, backoff(now, u.FailureCount))
@@ -698,6 +699,9 @@ func (r *liveRun) process(ctx context.Context, s *liveSource, u state.URLState) 
 		r.add(&r.sum.NotModified, 1)
 		return "", record(out)
 	case res.Status != http.StatusOK || err != nil:
+		if errors.Is(err, ErrRedirect) {
+			r.logger.Warn("redirect rejected; retrying with backoff", "source", s.ID, "url", u.URL, "status", res.Status, "error", err)
+		}
 		return failure(responseStatus(res.Status), backoff(now, u.FailureCount))
 	}
 	return "", r.handleOK(ctx, s, u, res, now)

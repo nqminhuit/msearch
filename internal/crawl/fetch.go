@@ -344,13 +344,22 @@ func (f *Fetcher) Fetch(ctx context.Context, req Request) (Result, error) {
 		}
 		next, err := f.contentTarget(r.location, dst.url)
 		if err != nil {
-			return result, fmt.Errorf("%w: %w", ErrRedirect, err)
+			return result, fmt.Errorf("%w: %w (location %s)", ErrRedirect, err, redactLocation(r.location))
 		}
 		if dst.url.Scheme == "https" && next.url.Scheme != "https" {
 			return result, fmt.Errorf("%w: HTTPS downgrade", ErrRedirect)
 		}
 		dst = next
 	}
+}
+
+// redactLocation drops the query and fragment so opaque tokens stay out of errors and logs.
+func redactLocation(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "unparsable"
+	}
+	return u.Scheme + "://" + u.Host + u.Path
 }
 
 // requestHost is the gate key; an unparsable URL maps to "" and fails later in contentTarget.

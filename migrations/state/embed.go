@@ -21,8 +21,11 @@ var listedUpdated string
 //go:embed 0006_asset_hosts.sql
 var assetHosts string
 
+//go:embed 0007_reschedule_redirect_denials.sql
+var rescheduleRedirectDenials string
+
 // Scripts returns the migrations in user_version order, starting at version 1.
 // Add new versions at the end; never edit a migration that has shipped.
 func Scripts() []string {
-	return []string{initial, lyricMode, requestBudgets, textLyricMode, listedUpdated, assetHosts}
+	return []string{initial, lyricMode, requestBudgets, textLyricMode, listedUpdated, assetHosts, rescheduleRedirectDenials}
 }

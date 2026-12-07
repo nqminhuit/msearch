@@ -664,6 +664,28 @@ func TestLiveRedirectedHymnIsStoredAtFinalURL(t *testing.T) {
 	wantInterval(t, orig, 30*24*time.Hour)
 }
 
+func TestLiveRejectedRedirectBacksOffInsteadOfDenial(t *testing.T) {
+	w := &wire{}
+	const sorry = "https://www.google.com/sorry/index?continue=x&q=y"
+	base, _, opt := liveFixture(t, func(base string) http.HandlerFunc {
+		return liveSite(t, w, map[string]http.HandlerFunc{
+			hymnPrefix + "1": respond(http.StatusFound, textHTML, "", "Location", sorry),
+		})
+	})
+	s := testStore(t, filepath.Join(t.TempDir(), stateFile))
+	cfg := liveConfig(fixtureSource(base, hymnPrefix+"1"))
+	cfg.MaxDuration = shortRun
+	mustRun(t, s, cfg, opt)
+	if n := len(activeHymns(t, s)); n != 0 {
+		t.Fatalf("rejected redirect stored %d hymns", n)
+	}
+	got := urlAt(t, s, base+hymnPrefix+"1")
+	if got.Status != "pending" || got.LastFetchKind != state.FetchFailure || got.HTTPStatus != http.StatusFound || got.FailureCount != 1 {
+		t.Fatalf("rejected redirect outcome = %+v", got)
+	}
+	wantInterval(t, got, time.Hour)
+}
+
 func TestLiveMissingContentSelectorFallsBackWithWarning(t *testing.T) {
 	w := &wire{}
 	var logs bytes.Buffer
