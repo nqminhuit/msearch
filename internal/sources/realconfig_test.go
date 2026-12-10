@@ -17,12 +17,10 @@ const (
 	thanhcavietOrigin     = "https://thanhcaviet.com"
 	dieucaSitemapURL      = "https://www.dieuca.net/sitemap.xml"
 	thanhcavietSitemapURL = "https://thanhcaviet.com/sitemap_index.xml"
-	thanhcavietMaxPages   = 6000
 	thanhcavietScoreURL   = "https://thanhcaviet.com/wp-content/uploads/2026/10/den-voi-long-chua-thuong-xot-2.jpg"
 	thanhcaID             = "thanhcaidvn"
 	thanhcaOrigin         = "https://thanhca.id.vn"
 	thanhcaSitemapURL     = "https://thanhca.id.vn/sitemap.xml"
-	thanhcaMaxPages       = 6000
 	mthienID              = "mthien"
 	mthienOrigin          = "https://www.mthien.com"
 	mthienSitemapURL      = "https://www.mthien.com/sitemap.xml"
@@ -46,12 +44,17 @@ func TestRealSourcesConfig(t *testing.T) {
 	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin || tv.Origin != thanhcaOrigin || mt.Origin != mthienOrigin {
 		t.Fatalf("origins = %q, %q, %q, %q, %q", tc.Origin, dc.Origin, th.Origin, tv.Origin, mt.Origin)
 	}
-	if len(tv.SitemapURLs) != 1 || tv.SitemapURLs[0] != thanhcaSitemapURL || tv.MaxPages != thanhcaMaxPages || !tv.JSONLD {
-		t.Fatalf("thanhcaidvn sitemap_urls = %v, max_pages = %d, json_ld = %v", tv.SitemapURLs, tv.MaxPages, tv.JSONLD)
+	if len(tv.SitemapURLs) != 1 || tv.SitemapURLs[0] != thanhcaSitemapURL || !tv.JSONLD {
+		t.Fatalf("thanhcaidvn sitemap_urls = %v, json_ld = %v", tv.SitemapURLs, tv.JSONLD)
 	}
-	for _, src := range []config.Source{tc, dc, mt} {
-		if src.Skip != nil || src.MaxPages != 0 {
-			t.Fatalf("source %s: skip %v, max_pages %d; want neither", src.ID, src.Skip, src.MaxPages)
+	for _, src := range []config.Source{tc, dc, th, tv, mt} {
+		if src.MaxPages != 0 {
+			t.Fatalf("source %s: max_pages %d; want no cap", src.ID, src.MaxPages)
+		}
+	}
+	for _, src := range []config.Source{tc, dc, tv, mt} {
+		if src.Skip != nil {
+			t.Fatalf("source %s: skip %v; want none", src.ID, src.Skip)
 		}
 	}
 
@@ -73,8 +76,8 @@ func TestRealSourcesConfig(t *testing.T) {
 	if len(th.SitemapURLs) != 1 || th.SitemapURLs[0] != thanhcavietSitemapURL || th.Sitemaps != "" {
 		t.Fatalf("thanhcaviet sitemap_urls = %v, sitemaps = %q", th.SitemapURLs, th.Sitemaps)
 	}
-	if th.MaxPages != thanhcavietMaxPages || th.Skip == nil {
-		t.Fatalf("thanhcaviet max_pages = %d, skip = %v; want %d and a skip pattern", th.MaxPages, th.Skip, thanhcavietMaxPages)
+	if th.Skip == nil {
+		t.Fatalf("thanhcaviet skip = %v; want a skip pattern", th.Skip)
 	}
 	assertSelectors(t, "thanhcaviet content", th.Content, ".tcv-song-opening", ".tcv-song-facts")
 	assertSelectors(t, "thanhcaviet exclude", th.Exclude, "small")
