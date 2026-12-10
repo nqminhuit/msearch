@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs one crawl link and decides the next action (continue, publish, partial, limit or stop).
+# Runs one crawl link and decides the next action (continue, publish, partial, limit, wait or stop).
 set -euo pipefail
 
 : "${STATE_DIR:?}" "${MAX_DURATION:?}" "${MIN_SPACING:?}" "${CHAIN:?}" "${MAX_CHAIN:?}"
@@ -15,6 +15,22 @@ fi
 run_count() {
   [ -f "$db" ] || { echo 0; return; }
   sqlite3 "$db" 'SELECT count(*) FROM crawl_runs' 2>/dev/null || echo 0
+}
+
+# Prints the "waiting" list and succeeds only if the log has stop lines and every retry_at is in the future.
+waiting_list() {
+  local line src why at epoch now entries=""
+  now=$(date -u +%s)
+  while IFS= read -r line; do
+    src=$(sed -n 's/.*source=\([^ ]*\).*/\1/p' <<<"$line")
+    why=$(sed -n 's/.* reason=\([^ ]*\).*/\1/p' <<<"$line")
+    at=$(sed -n 's/.* retry_at=\([^ ]*\).*/\1/p' <<<"$line")
+    epoch=$(date -u -d "$at" +%s 2>/dev/null) || return 1
+    [ "$epoch" -gt "$now" ] || return 1
+    entries+="$src ($why until $at)"$'\n'
+  done < <(grep 'source stopped for this run' "$log")
+  [ -n "$entries" ] || return 1
+  printf '%s' "$entries" | awk '!seen[$0]++' | paste -sd, - | sed 's/,/, /g'
 }
 
 before=$(run_count)
@@ -63,7 +79,12 @@ else
       ;;
     sources-stopped)
       if [ "$requests" -eq 0 ]; then
-        reason="no progress: $outcome with 0 requests"
+        if waiting=$(waiting_list); then
+          action="wait"
+          reason="sources waiting: $waiting"
+        else
+          reason="no progress: $outcome with 0 requests"
+        fi
       else
         action="partial"
         index="partial"
