@@ -11,22 +11,30 @@ import (
 )
 
 const (
-	repoRoot              = "../.."
-	scriptRelPath         = ".github/scripts/crawl-step.sh"
-	createCrawlRunsSQL    = "CREATE TABLE crawl_runs (id TEXT, outcome TEXT, request_count INTEGER, started_at INTEGER)"
-	outcomeSourcesStopped = "sources-stopped"
-	outcomeDone           = "done"
-	outcomeMaxDuration    = "max-duration"
-	actionStop            = "stop"
-	actionPartial         = "partial"
-	actionPublish         = "publish"
-	actionContinue        = "continue"
-	indexPartial          = "partial"
-	indexComplete         = "complete"
-	sourceThanhcaviet     = "thanhcaviet"
-	sourceDieuca          = "dieuca"
-	logPrefix             = "2026/12/06 19:15:33 "
-	infoLine              = logPrefix + "INFO crawl progress requests=5"
+	repoRoot                = "../.."
+	scriptRelPath           = ".github/scripts/crawl-step.sh"
+	createCrawlRunsSQL      = "CREATE TABLE crawl_runs (id TEXT, outcome TEXT, request_count INTEGER, started_at INTEGER)"
+	outcomeSourcesStopped   = "sources-stopped"
+	outcomeDone             = "done"
+	outcomeMaxDuration      = "max-duration"
+	actionStop              = "stop"
+	actionPartial           = "partial"
+	actionPublish           = "publish"
+	actionContinue          = "continue"
+	actionWait              = "wait"
+	indexPartial            = "partial"
+	indexComplete           = "complete"
+	sourceThanhcaviet       = "thanhcaviet"
+	sourceDieuca            = "dieuca"
+	sourceMthien            = "mthien"
+	reasonRobotsUnavailable = "robots-unavailable"
+	reasonHostPaused        = "host-paused"
+	noProgressReason        = "no progress: sources-stopped with 0 requests"
+	zeroRetry               = "0001-01-01T00:00:00.000Z"
+	futureRetry             = "2099-01-01T00:00:00.000Z"
+	pastRetry               = "2000-01-01T00:00:00.000Z"
+	logPrefix               = "2026/12/06 19:15:33 "
+	infoLine                = logPrefix + "INFO crawl progress requests=5"
 )
 
 // The fake records a crawl_runs row like hymncrawl does, then prints the log lines read from log.txt.
@@ -56,8 +64,12 @@ type crawlResult struct {
 }
 
 func stopLine(source, reason string) string {
+	return stopLineAt(source, reason, zeroRetry)
+}
+
+func stopLineAt(source, reason, retryAt string) string {
 	return logPrefix + "WARN source stopped for this run source=" + source + " reason=" + reason +
-		` retry_at=0001-01-01T00:00:00.000Z error="context deadline exceeded"`
+		" retry_at=" + retryAt + ` error="context deadline exceeded"`
 }
 
 func requireTools(t *testing.T) {
@@ -174,7 +186,46 @@ func TestCrawlStepDecisions(t *testing.T) {
 			name:       "sources stopped with zero requests makes no progress",
 			run:        fakeRun{outcome: outcomeSourcesStopped, requests: 0},
 			wantAction: actionStop,
-			wantReason: "no progress: sources-stopped with 0 requests",
+			wantReason: noProgressReason,
+		},
+		{
+			name:       "zero requests with every source waiting succeeds without an index",
+			run:        fakeRun{outcome: outcomeSourcesStopped, requests: 0, log: []string{stopLineAt(sourceMthien, reasonRobotsUnavailable, futureRetry)}},
+			wantAction: actionWait,
+			wantReason: "sources waiting: mthien (robots-unavailable until 2099-01-01T00:00:00.000Z)",
+		},
+		{
+			name: "waiting sources are listed once in first-seen order",
+			run: fakeRun{outcome: outcomeSourcesStopped, requests: 0, log: []string{
+				stopLineAt(sourceMthien, reasonRobotsUnavailable, futureRetry),
+				infoLine,
+				stopLineAt(sourceMthien, reasonRobotsUnavailable, futureRetry),
+				stopLineAt(sourceDieuca, reasonHostPaused, futureRetry),
+			}},
+			wantAction: actionWait,
+			wantReason: "sources waiting: mthien (robots-unavailable until 2099-01-01T00:00:00.000Z), dieuca (host-paused until 2099-01-01T00:00:00.000Z)",
+		},
+		{
+			name: "zero requests with a source stopped without retry time makes no progress",
+			run: fakeRun{outcome: outcomeSourcesStopped, requests: 0, log: []string{
+				stopLineAt(sourceMthien, reasonRobotsUnavailable, futureRetry),
+				stopLine(sourceDieuca, "bot-challenge"),
+			}},
+			wantAction: actionStop,
+			wantReason: noProgressReason,
+		},
+		{
+			name:       "zero requests with a past retry time makes no progress",
+			run:        fakeRun{outcome: outcomeSourcesStopped, requests: 0, log: []string{stopLineAt(sourceMthien, reasonRobotsUnavailable, pastRetry)}},
+			wantAction: actionStop,
+			wantReason: noProgressReason,
+		},
+		{
+			name:       "waiting source with progress still publishes partial index",
+			run:        fakeRun{outcome: outcomeSourcesStopped, requests: 5, log: []string{stopLineAt(sourceMthien, reasonRobotsUnavailable, futureRetry)}},
+			wantAction: actionPartial,
+			wantIndex:  indexPartial,
+			wantReason: "sources stopped: mthien (robots-unavailable)",
 		},
 		{
 			name:       "done publishes complete index",
