@@ -130,6 +130,14 @@ jobs:
           msg="Crawl ended with stopped sources: ${REASON#sources stopped: }. A partial index was published; the next scheduled run retries them."
           echo "::warning::$msg"
           echo "$msg" >>"$GITHUB_STEP_SUMMARY"
+      - name: Sources waiting notice
+        if: success() && steps.crawl.outputs.action == 'wait'
+        env:
+          REASON: ${{ steps.crawl.outputs.reason }}
+        run: |
+          msg="Crawl made no requests: ${REASON#sources waiting: } are waiting to retry and nothing else was due. No index was published; the next scheduled run retries them."
+          echo "::warning::$msg"
+          echo "$msg" >>"$GITHUB_STEP_SUMMARY"
       - name: Stop
         if: success() && steps.crawl.outputs.action == 'stop'
         env:
