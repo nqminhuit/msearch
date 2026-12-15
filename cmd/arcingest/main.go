@@ -181,9 +181,9 @@ func findSource(cfg config.ArchiveConfig, id string) (config.ArchiveSource, erro
 }
 
 func printReport(stdout, stderr io.Writer, rep archive.RunReport, id int64) {
-	line := fmt.Sprintf("source=%s status=%s fetched=%d archived=%d unchanged=%d partial=%d skipped=%d failed=%d bytes=%d duration=%s run=%d",
+	line := fmt.Sprintf("source=%s status=%s fetched=%d archived=%d unchanged=%d partial=%d skipped=%d failed=%d assets_stored=%d assets_reused=%d assets_failed=%d bytes=%d asset_bytes=%d duration=%s run=%d",
 		rep.SourceID, rep.Status, rep.Fetched, rep.Archived, rep.Unchanged, rep.Partial, rep.Skipped, rep.Failed,
-		rep.BytesStored, rep.FinishedAt.Sub(rep.StartedAt).Round(time.Millisecond), id)
+		rep.AssetsStored, rep.AssetsReused, rep.AssetsFailed, rep.BytesStored, rep.AssetBytesStored, rep.FinishedAt.Sub(rep.StartedAt).Round(time.Millisecond), id)
 	if rep.Error != "" {
 		line += fmt.Sprintf(" error=%q", rep.Error)
 	}
@@ -219,7 +219,8 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	for _, s := range rep.Sources {
 		fmt.Fprintf(stdout, "collection=%s source=%s complete=%d partial=%d", s.Collection, s.SourceID, s.Complete, s.Partial)
 		if r := s.LastRun; r != nil {
-			fmt.Fprintf(stdout, " last_run=%s last_status=%s last_failed=%d", r.StartedAt.Format(time.RFC3339), r.Status, r.Failed)
+			fmt.Fprintf(stdout, " last_run=%s last_status=%s last_failed=%d last_assets_stored=%d last_assets_reused=%d last_assets_failed=%d",
+				r.StartedAt.Format(time.RFC3339), r.Status, r.Failed, r.AssetsStored, r.AssetsReused, r.AssetsFailed)
 		}
 		success := "never"
 		if r := s.LastCompleted; r != nil {

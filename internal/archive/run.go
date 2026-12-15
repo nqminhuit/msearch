@@ -34,6 +34,8 @@ const (
 
 	// runsSchemaVersion is the user_version that introduced import_runs.
 	runsSchemaVersion = 2
+	// assetsSchemaVersion is the user_version that added the asset counters to import_runs.
+	assetsSchemaVersion = 3
 )
 
 // Issue is one per-path problem found during a run.
@@ -48,6 +50,8 @@ type RunReport struct {
 	Status                                                 string
 	Fetched, Archived, Unchanged, Partial, Skipped, Failed int
 	BytesStored                                            int64
+	AssetsStored, AssetsReused, AssetsFailed               int
+	AssetBytesStored                                       int64
 	IssuesDropped                                          int
 	Error                                                  string
 	Issues                                                 []Issue
@@ -74,7 +78,8 @@ func (r RunReport) validate() error {
 	case !validRunStatus(r.Status):
 		return fmt.Errorf("archive: run report: invalid status %q", r.Status)
 	case r.IssuesDropped < 0 || r.BytesStored < 0 || r.Fetched < 0 || r.Archived < 0 ||
-		r.Unchanged < 0 || r.Partial < 0 || r.Skipped < 0 || r.Failed < 0:
+		r.Unchanged < 0 || r.Partial < 0 || r.Skipped < 0 || r.Failed < 0 ||
+		r.AssetsStored < 0 || r.AssetsReused < 0 || r.AssetsFailed < 0 || r.AssetBytesStored < 0:
 		return errors.New("archive: run report: negative count")
 	}
 	for _, is := range r.Issues {
@@ -105,9 +110,11 @@ func (s *Store) RecordRun(ctx context.Context, r RunReport) (int64, error) {
 	}
 	defer tx.Rollback()
 	res, err := tx.ExecContext(ctx, `INSERT INTO import_runs (source_id, collection, started_at, finished_at, status, fetched, archived,
-  unchanged, partial, skipped, failed, bytes_stored, issues_dropped, error) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  unchanged, partial, skipped, failed, bytes_stored, issues_dropped, error, assets_stored, assets_reused, asset_bytes_stored, assets_failed)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		r.SourceID, r.Collection, r.StartedAt.UTC().Format(timeLayout), r.FinishedAt.UTC().Format(timeLayout), r.Status,
-		r.Fetched, r.Archived, r.Unchanged, r.Partial, r.Skipped, r.Failed, r.BytesStored, dropped, r.Error)
+		r.Fetched, r.Archived, r.Unchanged, r.Partial, r.Skipped, r.Failed, r.BytesStored, dropped, r.Error,
+		r.AssetsStored, r.AssetsReused, r.AssetBytesStored, r.AssetsFailed)
 	if err != nil {
 		return 0, fmt.Errorf("archive: write run: %w", err)
 	}
@@ -135,6 +142,8 @@ type RunSummary struct {
 	Duration                                               time.Duration
 	Fetched, Archived, Unchanged, Partial, Skipped, Failed int
 	BytesStored                                            int64
+	AssetsStored, AssetsReused, AssetsFailed               int
+	AssetBytesStored                                       int64
 	IssuesDropped                                          int
 	Error                                                  string
 	Issues                                                 []Issue
@@ -193,7 +202,7 @@ func Status(ctx context.Context, dir string) (StatusReport, error) {
 		return StatusReport{}, err
 	}
 	if version >= runsSchemaVersion {
-		if err := readRuns(ctx, db, get); err != nil {
+		if err := readRuns(ctx, db, get, version >= assetsSchemaVersion); err != nil {
 			return StatusReport{}, err
 		}
 	}
@@ -234,10 +243,18 @@ func readDocCounts(ctx context.Context, db *sql.DB, get func(c, s string) *Sourc
 	return rows.Err()
 }
 
-const runColumns = `id, collection, source_id, status, started_at, finished_at, fetched, archived, unchanged, partial, skipped, failed, bytes_stored, issues_dropped, error`
+const (
+	runColumns      = `id, collection, source_id, status, started_at, finished_at, fetched, archived, unchanged, partial, skipped, failed, bytes_stored, issues_dropped, error`
+	runAssetColumns = `, assets_stored, assets_reused, asset_bytes_stored, assets_failed`
+)
 
 // readRuns fills the last run and last completed run of every source.
-func readRuns(ctx context.Context, db *sql.DB, get func(c, s string) *SourceStatus) error {
+// Databases before assetsSchemaVersion have no asset columns, so those counters stay zero.
+func readRuns(ctx context.Context, db *sql.DB, get func(c, s string) *SourceStatus, withAssets bool) error {
+	columns := runColumns
+	if withAssets {
+		columns += runAssetColumns
+	}
 	queries := []struct {
 		where string
 		set   func(*SourceStatus, *RunSummary)
@@ -246,7 +263,7 @@ func readRuns(ctx context.Context, db *sql.DB, get func(c, s string) *SourceStat
 		{"WHERE status = '" + RunCompleted + "'", func(st *SourceStatus, r *RunSummary) { st.LastCompleted = r }},
 	}
 	for _, q := range queries {
-		rows, err := db.QueryContext(ctx, `SELECT `+runColumns+` FROM import_runs WHERE id IN (SELECT MAX(id) FROM import_runs `+q.where+` GROUP BY collection, source_id)`)
+		rows, err := db.QueryContext(ctx, `SELECT `+columns+` FROM import_runs WHERE id IN (SELECT MAX(id) FROM import_runs `+q.where+` GROUP BY collection, source_id)`)
 		if err != nil {
 			return fmt.Errorf("archive: read runs: %w", err)
 		}
@@ -255,8 +272,12 @@ func readRuns(ctx context.Context, db *sql.DB, get func(c, s string) *SourceStat
 			for rows.Next() {
 				var r RunSummary
 				var c, s, started, finished string
-				if err := rows.Scan(&r.ID, &c, &s, &r.Status, &started, &finished, &r.Fetched, &r.Archived, &r.Unchanged,
-					&r.Partial, &r.Skipped, &r.Failed, &r.BytesStored, &r.IssuesDropped, &r.Error); err != nil {
+				dest := []any{&r.ID, &c, &s, &r.Status, &started, &finished, &r.Fetched, &r.Archived, &r.Unchanged,
+					&r.Partial, &r.Skipped, &r.Failed, &r.BytesStored, &r.IssuesDropped, &r.Error}
+				if withAssets {
+					dest = append(dest, &r.AssetsStored, &r.AssetsReused, &r.AssetBytesStored, &r.AssetsFailed)
+				}
+				if err := rows.Scan(dest...); err != nil {
 					return fmt.Errorf("archive: read runs: %w", err)
 				}
 				var perr error

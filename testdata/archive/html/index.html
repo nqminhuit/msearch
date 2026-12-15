@@ -13,6 +13,10 @@
 <p>This page is invented for <em>tests</em>. See <a href="guide/setup.html#install">setup</a> and <a href="https://example.org/ext">an external page</a>.</p>
 <img src="images/diagram.png" alt="Synthetic diagram" width="120" height="80">
 <img src="https://cdn.example.net/remote.png" alt="Remote picture">
+<img src="images/gone.png" alt="Missing picture">
+<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" data-src="images/photo.jpg" alt="Lazy photo" loading="lazy">
+<img srcset="images/small.gif 400w, images/large.webp 800w" sizes="100vw" alt="Responsive picture">
+<img src="images/fake.png" alt="Disguised svg">
 <h2 id="usage">Usage</h2>
 <pre><code class="language-go">func Hello() string {
 	if true {

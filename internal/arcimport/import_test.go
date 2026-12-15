@@ -184,7 +184,7 @@ func TestReimportingUnchangedHTMLIsByteIdentical(t *testing.T) {
 	second := importOnce(t, s, src, "", testLimits(), importTime.Add(time.Hour))
 	after := archiveTree(t, dir)
 
-	if first.Archived != 2 || second.Archived != 0 || second.Unchanged != first.Archived {
+	if first.Archived != 2 || second.Archived != 0 || second.Unchanged != first.Archived || second.AssetsStored != 0 {
 		t.Fatalf("first = %+v, second = %+v; want 2 archived then all unchanged", first, second)
 	}
 	if len(before) == 0 || len(after) != len(before) {
@@ -212,6 +212,8 @@ func TestHTMLImportReportCounts(t *testing.T) {
 	want := []archive.Issue{
 		{Path: fileEmpty, Kind: archive.IssueFailed, Reason: ReasonEmpty},
 		{Path: fileIndex, Kind: archive.IssueWarning, Reason: reasonWarnRmt},
+		{Path: fileIndex, Kind: archive.IssueWarning, Reason: warnMissingGone},
+		{Path: fileIndex, Kind: archive.IssueWarning, Reason: warnUnsupportedFake},
 		{Path: fileNoMain, Kind: archive.IssueFailed, Reason: ReasonNoContentMatch},
 	}
 	if !slices.Equal(rep.Issues, want) || rep.IssuesDropped != 0 {
@@ -221,6 +223,9 @@ func TestHTMLImportReportCounts(t *testing.T) {
 	_, setup := readContent(t, dir, fileSetup)
 	if rep.BytesStored != int64(len(index)+len(setup)) {
 		t.Fatalf("BytesStored = %d, want %d", rep.BytesStored, len(index)+len(setup))
+	}
+	if rep.AssetsStored != 3 || rep.AssetsReused != 0 || rep.AssetsFailed != 2 {
+		t.Fatalf("asset counts = stored %d reused %d failed %d, want 3 0 2", rep.AssetsStored, rep.AssetsReused, rep.AssetsFailed)
 	}
 }
 
@@ -396,7 +401,7 @@ func TestMaliciousFixturesStoreOnlySanitizedContent(t *testing.T) {
 	if htmlRep.Archived != 1 || htmlRep.Partial != 1 {
 		t.Fatalf("html report = %+v, want page.html archived and partial", htmlRep)
 	}
-	for _, w := range []string{"inline svg omitted", "data image omitted"} {
+	for _, w := range []string{"inline svg omitted", warnDataUnsupported, warnPicMissing, warnXMissing} {
 		if !hasIssue(htmlRep, archive.Issue{Path: "page.html", Kind: archive.IssueWarning, Reason: w}) {
 			t.Errorf("html report lacks warning %q: %+v", w, htmlRep.Issues)
 		}
@@ -405,8 +410,8 @@ func TestMaliciousFixturesStoreOnlySanitizedContent(t *testing.T) {
 	mdDir := t.TempDir()
 	ms := openStore(t, mdDir, testLimits())
 	mdRep := importOnce(t, ms, markdownSource(root), "", testLimits(), importTime)
-	if mdRep.Archived != 1 {
-		t.Fatalf("markdown report = %+v, want notes.md archived", mdRep)
+	if mdRep.Archived != 1 || mdRep.Partial != 1 {
+		t.Fatalf("markdown report = %+v, want notes.md archived and partial", mdRep)
 	}
 
 	stored := 0
@@ -522,7 +527,7 @@ func TestReimportingUnchangedMarkdownIsByteIdentical(t *testing.T) {
 	second := importOnce(t, s, src, "", testLimits(), importTime.Add(time.Hour))
 	after := archiveTree(t, dir)
 
-	if first.Archived != 3 || second.Archived != 0 || second.Unchanged != 3 {
+	if first.Archived != 3 || second.Archived != 0 || second.Unchanged != 3 || second.AssetsStored != 0 {
 		t.Fatalf("first = %+v, second = %+v; want 3 archived then 3 unchanged", first, second)
 	}
 	if len(before) == 0 || len(after) != len(before) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"msearch/internal/config"
+	archivemigrations "msearch/migrations/archive"
 )
 
 const (
@@ -242,10 +243,70 @@ func TestMigrationTwoKeepsExistingDocuments(t *testing.T) {
 	}
 	var version int
 	queryState(t, dir, `PRAGMA user_version`, &version)
-	if version != runsSchemaVersion {
-		t.Fatalf("user_version = %d, want %d", version, runsSchemaVersion)
+	if version != 3 {
+		t.Fatalf("user_version = %d, want 3", version)
 	}
 	if id, err := s.RecordRun(t.Context(), testRunReport(RunCompleted)); err != nil || id <= 0 {
 		t.Fatalf("RecordRun after migration = %d, %v", id, err)
+	}
+}
+
+func TestRecordRunRoundTripsAssetCounters(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestStore(t, dir, testLimits())
+	rep := testRunReport(RunCompleted)
+	rep.AssetsStored, rep.AssetsReused, rep.AssetsFailed, rep.AssetBytesStored = 3, 2, 1, 4096
+	id, err := s.RecordRun(t.Context(), rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := onlySource(t, dir).LastRun
+	if got == nil || got.ID != id {
+		t.Fatalf("LastRun = %+v, want run %d", got, id)
+	}
+	if got.AssetsStored != 3 || got.AssetsReused != 2 || got.AssetsFailed != 1 || got.AssetBytesStored != 4096 {
+		t.Fatalf("asset counters = stored %d reused %d failed %d bytes %d, want 3 2 1 4096",
+			got.AssetsStored, got.AssetsReused, got.AssetsFailed, got.AssetBytesStored)
+	}
+}
+
+func TestRecordRunRejectsNegativeAssetCounters(t *testing.T) {
+	mutations := map[string]func(*RunReport){
+		"assets stored":      func(r *RunReport) { r.AssetsStored = -1 },
+		"assets reused":      func(r *RunReport) { r.AssetsReused = -1 },
+		"assets failed":      func(r *RunReport) { r.AssetsFailed = -1 },
+		"asset bytes stored": func(r *RunReport) { r.AssetBytesStored = -1 },
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			s := openTestStore(t, t.TempDir(), testLimits())
+			rep := testRunReport(RunCompleted)
+			mutate(&rep)
+			if _, err := s.RecordRun(t.Context(), rep); err == nil {
+				t.Fatalf("RecordRun accepted a negative %s counter", name)
+			}
+		})
+	}
+}
+
+func TestStatusOnVersionTwoReportsRunsWithZeroAssetCounters(t *testing.T) {
+	dir := t.TempDir()
+	scripts := archivemigrations.Scripts()
+	execState(t, dir, scripts[0], scripts[1], `PRAGMA user_version = 2`)
+	started := testFetchedAt.UTC().Format(timeLayout)
+	finished := testFetchedAt.Add(testRunDuration).UTC().Format(timeLayout)
+	execState(t, dir, fmt.Sprintf(`INSERT INTO import_runs (source_id, collection, started_at, finished_at, status, fetched, archived,
+  unchanged, partial, skipped, failed, bytes_stored, issues_dropped, error)
+  VALUES ('%s', '%s', '%s', '%s', 'completed', 4, 2, 1, 1, 1, 1, 2048, 0, '')`,
+		testSourceID, config.CollectionDocs, started, finished))
+
+	got := onlySource(t, dir).LastRun
+	if got == nil || got.Status != RunCompleted || got.Fetched != 4 || got.Partial != 1 || got.BytesStored != 2048 {
+		t.Fatalf("LastRun = %+v, want the completed v2 run's counts", got)
+	}
+	if got.AssetsStored != 0 || got.AssetsReused != 0 || got.AssetsFailed != 0 || got.AssetBytesStored != 0 {
+		t.Fatalf("asset counters = %d %d %d %d, want all zero on a version 2 database",
+			got.AssetsStored, got.AssetsReused, got.AssetsFailed, got.AssetBytesStored)
 	}
 }

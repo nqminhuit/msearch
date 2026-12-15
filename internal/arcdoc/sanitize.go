@@ -17,6 +17,9 @@ const (
 	schemeData     = "data"
 	elemTable      = "table"
 	elemImg        = "img"
+	attrDataSrc    = "data-src"
+	attrSrcset     = "srcset"
+	attrDataSrcset = "data-srcset"
 	elemLinkAnchor = "a"
 )
 
@@ -29,7 +32,7 @@ var removedTags = map[string]bool{
 	"video": true, "audio": true, "source": true, "track": true, "canvas": true,
 }
 
-var lazyImgAttrs = map[string]bool{"srcset": true, "sizes": true, "loading": true, "data-src": true, "data-srcset": true}
+var lazyImgAttrs = map[string]bool{attrSrcset: true, "sizes": true, "loading": true, attrDataSrc: true, attrDataSrcset: true}
 
 var linkSchemes = map[string]bool{"http": true, "https": true, "mailto": true}
 
@@ -40,6 +43,9 @@ func removedTag(n *html.Node) bool {
 type cleaner struct {
 	removable func(*html.Node) bool
 	warnings  []string
+	// resolve is set when Rules.Images is present; kept images then wait in imgs for the resolver.
+	resolve bool
+	imgs    []pendingImg
 }
 
 func (c *cleaner) warn(msg string) {
@@ -86,32 +92,6 @@ func (c *cleaner) keep(n *html.Node) bool {
 		return c.cleanImg(n)
 	case n.Data == elemLinkAnchor:
 		cleanLink(n)
-	}
-	return true
-}
-
-// cleanImg reports whether the img stays; images that are not relative to the file are dropped.
-func (c *cleaner) cleanImg(n *html.Node) bool {
-	kept := n.Attr[:0]
-	for _, a := range n.Attr {
-		if !lazyImgAttrs[a.Key] {
-			kept = append(kept, a)
-		}
-	}
-	n.Attr = kept
-	src, ok := attr(n, attrSrc)
-	if !ok {
-		return false
-	}
-	switch scheme, remote := urlKind(src); {
-	case scheme == schemeData:
-		c.warn(warnDataImg)
-		return false
-	case remote:
-		c.warn(warnRemoteImg)
-		return false
-	case strings.TrimSpace(src) == "":
-		return false
 	}
 	return true
 }

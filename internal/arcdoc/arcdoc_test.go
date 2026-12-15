@@ -135,8 +135,8 @@ func TestFromHTMLKeepsContentAndDropsChrome(t *testing.T) {
 			t.Errorf("output keeps %q:\n%s", gone, out)
 		}
 	}
-	if !doc.Partial || !slices.Equal(doc.Warnings, []string{warnRemoteOnly}) {
-		t.Fatalf("Partial = %v, Warnings = %q; want partial with [%q]", doc.Partial, doc.Warnings, warnRemoteOnly)
+	if !doc.Partial || !slices.Equal(doc.Warnings, []string{warnRemoteOnly, warnDataImage}) {
+		t.Fatalf("Partial = %v, Warnings = %q; want partial with [%q %q]", doc.Partial, doc.Warnings, warnRemoteOnly, warnDataImage)
 	}
 }
 

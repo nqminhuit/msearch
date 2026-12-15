@@ -9,8 +9,11 @@ var initial string
 //go:embed 0002_import_runs.sql
 var importRuns string
 
+//go:embed 0003_asset_counts.sql
+var assetCounts string
+
 // Scripts returns the migrations in user_version order, starting at version 1.
 // Add new versions at the end; never edit a migration that has shipped.
 func Scripts() []string {
-	return []string{initial, importRuns}
+	return []string{initial, importRuns, assetCounts}
 }

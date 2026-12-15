@@ -177,7 +177,7 @@ func (s *Store) WriteDocument(ctx context.Context, meta Metadata, content []byte
 	}
 	newBytes := int64(len(content)) + int64(len(metaBytes))
 	oldBytes := fileSize(contentPath) + fileSize(metaPath)
-	if err := s.checkLimits(len(content), newBytes, oldBytes); err != nil {
+	if err := s.checkLimits(int64(len(content)), s.limits.MaxResponseBytes, ErrTooLarge, newBytes, oldBytes); err != nil {
 		return WriteResult{}, err
 	}
 
@@ -222,9 +222,10 @@ func (s *Store) unchanged(meta Metadata, content []byte, contentPath, metaPath s
 	return stored, true
 }
 
-func (s *Store) checkLimits(contentLen int, newBytes, oldBytes int64) error {
-	if int64(contentLen) > s.limits.MaxResponseBytes {
-		return fmt.Errorf("%w: %d > %d bytes", ErrTooLarge, contentLen, s.limits.MaxResponseBytes)
+// checkLimits refuses a payload above max (with errTooLarge), a write that would exceed the total quota, or low free disk.
+func (s *Store) checkLimits(payloadLen, max int64, errTooLarge error, newBytes, oldBytes int64) error {
+	if payloadLen > max {
+		return fmt.Errorf("%w: %d > %d bytes", errTooLarge, payloadLen, max)
 	}
 	if after := s.usage - oldBytes + newBytes; after > s.limits.MaxTotalBytes {
 		return fmt.Errorf("%w: would use %d of %d bytes", ErrQuotaExceeded, after, s.limits.MaxTotalBytes)
