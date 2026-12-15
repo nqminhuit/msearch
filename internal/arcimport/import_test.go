@@ -490,3 +490,47 @@ func unsafeURL(raw string, allowed ...string) bool {
 	}
 	return false
 }
+
+const framesetPage = `<html><head><title>Frames</title></head><frameset><frame src="a.html"></frameset></html>`
+
+func TestFramesetPageWithoutSelectorsFailsEmptyAndRunCompletes(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "frames.html"), framesetPage)
+	writeFile(t, filepath.Join(root, fileA), smallPage)
+	dir := t.TempDir()
+	s := openStore(t, dir, testLimits())
+	src := htmlSource(t, root)
+	src.Content = nil
+	rep := importOnce(t, s, src, "", testLimits(), importTime)
+
+	if rep.Status != archive.RunCompleted || rep.Failed != 1 || rep.Archived != 1 {
+		t.Fatalf("report = %+v, want completed with 1 failed and 1 archived", rep)
+	}
+	if !hasIssue(rep, archive.Issue{Path: "frames.html", Kind: archive.IssueFailed, Reason: ReasonEmpty}) {
+		t.Fatalf("issues = %+v, want frames.html failed as empty", rep.Issues)
+	}
+}
+
+func TestReimportingUnchangedMarkdownIsByteIdentical(t *testing.T) {
+	root := copyFixture(t, fixtureMarkdown)
+	dir := t.TempDir()
+	s := openStore(t, dir, testLimits())
+	src := markdownSource(root)
+
+	first := importOnce(t, s, src, "", testLimits(), importTime)
+	before := archiveTree(t, dir)
+	second := importOnce(t, s, src, "", testLimits(), importTime.Add(time.Hour))
+	after := archiveTree(t, dir)
+
+	if first.Archived != 3 || second.Archived != 0 || second.Unchanged != 3 {
+		t.Fatalf("first = %+v, second = %+v; want 3 archived then 3 unchanged", first, second)
+	}
+	if len(before) == 0 || len(after) != len(before) {
+		t.Fatalf("archive has %d files before and %d after", len(before), len(after))
+	}
+	for p, content := range before {
+		if after[p] != content {
+			t.Errorf("%s changed on rerun", p)
+		}
+	}
+}

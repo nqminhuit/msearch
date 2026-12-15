@@ -434,3 +434,100 @@ func TestFromMarkdownTopLevelRemoteImgIsDropped(t *testing.T) {
 		t.Fatalf("Partial = %v, Warnings = %q; want partial with %q", doc.Partial, doc.Warnings, warnRemoteOnly)
 	}
 }
+
+const framesetPage = `<html><head><title>t</title></head><frameset><frame src="a.html"></frameset></html>`
+
+// extractMain wraps inner in a titled page whose only content is the main element.
+func extractMain(t *testing.T, inner string) (Doc, error) {
+	t.Helper()
+	raw := `<html><head><title>T</title></head><body><main>` + inner + `</main></body></html>`
+	return FromHTML([]byte(raw), Rules{Content: mustSelectors(t, selectorMain), Fallback: "page"})
+}
+
+func TestFromHTMLFramesetWithoutBodyIsEmpty(t *testing.T) {
+	_, err := FromHTML([]byte(framesetPage), Rules{Fallback: "f"})
+	if !errors.Is(err, ErrEmpty) {
+		t.Fatalf("FromHTML error = %v, want ErrEmpty", err)
+	}
+}
+
+func TestFromHTMLKeepsPunctuatedIDsAndNamedAnchors(t *testing.T) {
+	doc, err := extractMain(t, `<h2 id="charAt(int)">x</h2><a name="old">anchor</a><p id="über">u</p>`)
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	want := `<h2 id="charAt(int)">x</h2><a name="old">anchor</a><p id="über">u</p>`
+	if string(doc.HTML) != want {
+		t.Fatalf("HTML = %q, want %q", doc.HTML, want)
+	}
+}
+
+func TestFromHTMLKeepsIDsWithPunctuation(t *testing.T) {
+	ids := []string{"foo/bar", "a,b", strings.Repeat("a", 256), strings.Repeat("ü", 256)}
+	for _, id := range ids {
+		t.Run(id, func(t *testing.T) {
+			doc, err := extractMain(t, `<p id="`+id+`">x</p>`)
+			if err != nil {
+				t.Fatalf("FromHTML: %v", err)
+			}
+			if want := `<p id="` + id + `">x</p>`; string(doc.HTML) != want {
+				t.Fatalf("HTML = %q, want %q", doc.HTML, want)
+			}
+		})
+	}
+}
+
+func TestFromHTMLDropsIDsWithWhitespaceOrTooLong(t *testing.T) {
+	cases := map[string]string{
+		"space":          "a b",
+		"tab":            "a\tb",
+		"257 characters": strings.Repeat("a", 257),
+	}
+	for name, id := range cases {
+		t.Run(name, func(t *testing.T) {
+			doc, err := extractMain(t, `<p id="`+id+`">x</p>`)
+			if err != nil {
+				t.Fatalf("FromHTML: %v", err)
+			}
+			if want := `<p>x</p>`; string(doc.HTML) != want {
+				t.Fatalf("HTML = %q, want %q", doc.HTML, want)
+			}
+		})
+	}
+}
+
+func TestFromHTMLNameAttributeRules(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"whitespace dropped", `<a name="a b">t</a>`, `t`},
+		{"257 characters dropped", `<a name="` + strings.Repeat("a", 257) + `">t</a>`, `t`},
+		{"other elements lose name", `<p name="x">t</p>`, `<p>t</p>`},
+		{"href and name kept", `<a href="#s" name="n">t</a>`, `<a href="#s" name="n">t</a>`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			doc, err := extractMain(t, c.in)
+			if err != nil {
+				t.Fatalf("FromHTML: %v", err)
+			}
+			if string(doc.HTML) != c.want {
+				t.Fatalf("HTML = %q, want %q", doc.HTML, c.want)
+			}
+		})
+	}
+}
+
+func TestFromHTMLEscapesQuotesAndAngleBrackets(t *testing.T) {
+	doc, err := extractMain(t, `<p id="a&quot;b&lt;c">x</p><a name="a&quot;b&lt;c">y</a>`)
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	out := string(doc.HTML)
+	for _, want := range []string{`id="a&#34;b&lt;c"`, `name="a&#34;b&lt;c"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, `"b<c`) {
+		t.Fatalf("output has a raw quote and angle bracket in an attribute:\n%s", out)
+	}
+}
