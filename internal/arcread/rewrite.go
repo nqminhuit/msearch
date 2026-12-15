@@ -187,14 +187,18 @@ func classifyLocal(u *url.URL, doc Doc) link {
 	} else {
 		key = path.Clean(path.Join(path.Dir(doc.SourceDocumentID), p))
 	}
-	if key == "." || key == "" || key == ".." || strings.HasPrefix(key, "../") {
+	if key == ".." || strings.HasPrefix(key, "../") {
 		return link{kind: linkUnarchived}
 	}
 	keys := []string{key}
-	if dirLike {
+	if dirLike || key == "." {
 		keys = keys[:0]
 		for _, name := range indexNames {
-			keys = append(keys, key+"/"+name)
+			if key == "." {
+				keys = append(keys, name)
+			} else {
+				keys = append(keys, key+"/"+name)
+			}
 		}
 	}
 	l := link{kind: linkLocal}
