@@ -10,10 +10,6 @@
       "start": "read docs/TASKS.md and plan with me"
     },
     {
-      "name": "A2",
-      "start": "Read docs/handoff/A2.md first (conductor brief), then docs/handoff/A1.md, docs/TASKS.md ticket A2 and the brief sections it names. Check the size, plan A2, show me the plan, then implement via stacea → chacea → review. Report STATUS lines to msearch-conductor."
-    },
-    {
       "name": "A2b",
       "start": "Read docs/handoff/A2b.md first (conductor brief), then the handoff notes and docs/TASKS.md ticket A2b with the brief sections it names. Plan A2b, show me the plan, then implement via stacea → chacea → review. Report STATUS lines to msearch-conductor and coordinate overlaps with the other session as the brief says."
     },

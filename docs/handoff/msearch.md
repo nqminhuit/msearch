@@ -7,7 +7,7 @@ Set `msearch`, conductor `msearch-conductor`. Work: the offline knowledge archiv
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
 | A1 | Archive config, file layout, `archive-state.sqlite` (`migrations/archive/`), run lock, disk checks | merged (4b070e2) | [#35](https://github.com/nqminhuit/msearch/pull/35) | – | done; API notes in `docs/handoff/A1.md`; session stopped |
-| A2a | `arcingest import`/`status`: local HTML and Markdown, extraction, sanitizing, path safety, idempotent, run reports (`0002`). Session `A2` | merged (dcee376) | [#36](https://github.com/nqminhuit/msearch/pull/36) | – | done; APIs in `docs/handoff/A2.md`; A2 cleans up its worktree and branch, then session stops |
+| A2a | `arcingest import`/`status`: local HTML and Markdown, extraction, sanitizing, path safety, idempotent, run reports (`0002`). Session `A2` | merged (dcee376) | [#36](https://github.com/nqminhuit/msearch/pull/36) | – | done; APIs in `docs/handoff/A2.md`; worktree and branch cleaned up; session stopped |
 | A2b | Local image assets: store method with limit checks, SHA-256 dedup, `src` rewrite to `/archive/asset/<sha256>`, missing assets reported | started | – | soft: A3 (A2b owns `internal/arcdoc`, `internal/arcimport`, store writes) | worker plans; asks minh whether `data:` images become assets; minh approves in A2b pane |
 | A3 | `arcindex` → `archive.sqlite`, archive search package, tokenizer chosen by tests | started | – | soft: A2b (A3 owns `cmd/arcindex`, search package, Makefile/Containerfile) | worker plans; minh approves in A3 pane |
 | A4 | `hymnserve -archive-index/-archive-dir`, `/archive/` routes, reader, CSP, README | waiting on A2b + A3 | – | hard: A2b and A3 merged | start when both merge |
