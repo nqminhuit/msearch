@@ -31,6 +31,16 @@
       "asset_hosts": [],
       "max_pages": 100,
       "max_depth": 4
+    },
+    {
+      "id": "local-example-notes",
+      "collection": "notes",
+      "type": "local_markdown",
+      "enabled": false,
+      "root": "/data/import/example-notes",
+      "version": "operator-specified",
+      "license": "CC-BY-4.0",
+      "attribution": "Example Notes contributors"
     }
   ]
 }

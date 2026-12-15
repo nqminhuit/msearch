@@ -14,7 +14,16 @@ import (
 	archivemigrations "msearch/migrations/archive"
 )
 
+const (
+	rwQuery = "_foreign_keys=on&_txlock=immediate&_busy_timeout=5000"
+	roQuery = "mode=ro&_busy_timeout=5000"
+)
+
 func openDB(path string) (*sql.DB, error) {
+	return openDBWith(path, rwQuery)
+}
+
+func openDBWith(path, query string) (*sql.DB, error) {
 	if path == "" || strings.ContainsRune(path, 0) {
 		return nil, errors.New("archive: invalid database filename")
 	}
@@ -22,7 +31,7 @@ func openDB(path string) (*sql.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("archive: resolve database filename: %w", err)
 	}
-	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: "_foreign_keys=on&_txlock=immediate&_busy_timeout=5000"}
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: query}
 	db, err := sql.Open("sqlite3", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("archive: open database: %w", err)

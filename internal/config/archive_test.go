@@ -59,10 +59,10 @@ func TestLoadArchiveExample(t *testing.T) {
 	if cfg.Limits != wantLimits {
 		t.Fatalf("limits = %+v, want %+v", cfg.Limits, wantLimits)
 	}
-	if len(cfg.Sources) != 2 {
-		t.Fatalf("sources = %d, want 2", len(cfg.Sources))
+	if len(cfg.Sources) != 3 {
+		t.Fatalf("sources = %d, want 3", len(cfg.Sources))
 	}
-	local, web := cfg.Sources[0], cfg.Sources[1]
+	local, web, notes := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2]
 	if local.ID != "local-example-docs" || local.Type != config.ArchiveTypeLocalHTML || !local.Enabled ||
 		local.Root != "/data/import/example-docs" || local.License != "CC-BY-4.0" || local.MaxDepth != 0 {
 		t.Fatalf("local source = %+v", local)
@@ -70,6 +70,10 @@ func TestLoadArchiveExample(t *testing.T) {
 	if web.ID != "example-http-docs" || web.Type != config.ArchiveTypeHTTP || web.Enabled ||
 		web.Origin != "https://example.org" || web.Pages == nil || web.Pages.String() != "^/docs/.+" {
 		t.Fatalf("http source = %+v", web)
+	}
+	if notes.ID != "local-example-notes" || notes.Type != config.ArchiveTypeLocalMarkdown || notes.Collection != config.CollectionNotes ||
+		notes.Enabled || notes.Root != "/data/import/example-notes" {
+		t.Fatalf("notes source = %+v", notes)
 	}
 }
 
