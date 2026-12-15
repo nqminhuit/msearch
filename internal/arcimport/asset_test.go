@@ -404,14 +404,16 @@ func TestDataURIWithSameBytesAsFileSharesAsset(t *testing.T) {
 }
 
 func TestBadDataURIImagesWarnWithoutStoring(t *testing.T) {
+	smallLimits := testLimits()
+	smallLimits.MaxAssetBytes = 1024
 	cases := []struct {
 		name, body string
 		limits     config.ArchiveLimits
 		want       string
 	}{
 		{"invalid base64", `<img src="data:image/png;base64,!!!notbase64!!!">`, testLimits(), warnDataBadURL},
-		{"oversized payload", `<img src="data:image/png;base64,` + strings.Repeat("A", 2048) + `">`,
-			func() config.ArchiveLimits { l := testLimits(); l.MaxAssetBytes = 1024; return l }(), warnDataTooLarge},
+		{"oversized payload", `<img src="data:image/png;base64,` + strings.Repeat("A", 2048) + `">`, smallLimits, warnDataTooLarge},
+		{"oversized invalid payload", `<img src="data:image/png;base64,` + strings.Repeat("!", 2048) + `">`, smallLimits, warnDataTooLarge},
 		{"unsupported type", `<img src="data:image/png;base64,AAAA">`, testLimits(), warnDataUnsupported},
 	}
 	for _, c := range cases {
