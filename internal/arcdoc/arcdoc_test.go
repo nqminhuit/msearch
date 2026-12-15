@@ -1,0 +1,329 @@
+package arcdoc
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"golang.org/x/net/html"
+
+	"msearch/internal/config"
+)
+
+const (
+	htmlFixtures      = "../../testdata/archive/html/"
+	markdownFixtures  = "../../testdata/archive/markdown/"
+	maliciousFixtures = "../../testdata/archive/malicious/"
+	selectorMain      = "main"
+	indexTitle        = "Synthetic Guide Introduction"
+	warnRemoteOnly    = "remote image omitted"
+	fixtureIndex      = "index.html"
+	fixturePage       = "page.html"
+	fixtureReadme     = "README.md"
+	fixtureNotitle    = "notitle.md"
+	fixtureNotes      = "notes.md"
+	nameIndex         = "index"
+	nameNotitle       = "notitle"
+	namePage          = "page"
+	nameReadme        = "README"
+	titleReadme       = "Synthetic Readme"
+	langGo            = "language-go"
+)
+
+func readFixture(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func mustSelectors(t *testing.T, names ...string) []config.Selector {
+	t.Helper()
+	var out []config.Selector
+	for _, n := range names {
+		sel, err := config.ParseSelector(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, sel)
+	}
+	return out
+}
+
+func mustPaths(t *testing.T, names ...string) []config.SelectorPath {
+	t.Helper()
+	var out []config.SelectorPath
+	for _, n := range names {
+		p, err := config.ParseSelectorPath(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// parseOut parses sanitized output into a tree for structural checks.
+func parseOut(t *testing.T, out []byte) *html.Node {
+	t.Helper()
+	doc, err := html.Parse(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// findAll returns every element with the given tag, in document order.
+func findAll(n *html.Node, tag string) []*html.Node {
+	var out []*html.Node
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == tag {
+			out = append(out, n)
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(n)
+	return out
+}
+
+func attrVal(n *html.Node, key string) (string, bool) {
+	for _, a := range n.Attr {
+		if a.Key == key {
+			return a.Val, true
+		}
+	}
+	return "", false
+}
+
+func TestFromHTMLKeepsContentAndDropsChrome(t *testing.T) {
+	doc, err := FromHTML(readFixture(t, htmlFixtures+fixtureIndex), Rules{Content: mustSelectors(t, selectorMain), Fallback: nameIndex})
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	if doc.Title != indexTitle {
+		t.Fatalf("Title = %q, want %q", doc.Title, indexTitle)
+	}
+	out := string(doc.HTML)
+	for _, want := range []string{
+		`<h1 id="intro">Synthetic Guide Introduction</h1>`,
+		`<h2 id="usage">Usage</h2>`,
+		`<h3 id="limits">Limits</h3>`,
+		`<code class="language-go">func Hello() string {`,
+		"\tif true {",
+		"<table>",
+		`colspan="2"`,
+		"<blockquote>",
+		`href="guide/setup.html#install"`,
+		`href="https://example.org/ext"`,
+		`src="images/diagram.png"`,
+		`width="120"`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	for _, gone := range []string{"HEADERTEXT", "NAVTEXT", "ASIDETEXT", "FOOTERTEXT", "CHROMESCRIPT", "cdn.example.net"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("output keeps %q:\n%s", gone, out)
+		}
+	}
+	if !doc.Partial || !slices.Equal(doc.Warnings, []string{warnRemoteOnly}) {
+		t.Fatalf("Partial = %v, Warnings = %q; want partial with [%q]", doc.Partial, doc.Warnings, warnRemoteOnly)
+	}
+}
+
+func TestFromHTMLWithoutSelectorsDropsPageChrome(t *testing.T) {
+	doc, err := FromHTML(readFixture(t, htmlFixtures+fixtureIndex), Rules{Fallback: nameIndex})
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	out := string(doc.HTML)
+	for _, gone := range []string{"HEADERTEXT", "NAVTEXT", "ASIDETEXT", "FOOTERTEXT"} {
+		if strings.Contains(out, gone) {
+			t.Errorf("body fallback keeps %q:\n%s", gone, out)
+		}
+	}
+	if !strings.Contains(out, "Usage") || !strings.Contains(out, "Synthetic diagram") {
+		t.Fatalf("body fallback dropped main content:\n%s", out)
+	}
+
+	nomain, err := FromHTML(readFixture(t, htmlFixtures+"nomain.html"), Rules{Fallback: "nomain"})
+	if err != nil {
+		t.Fatalf("FromHTML nomain: %v", err)
+	}
+	if strings.Contains(string(nomain.HTML), "NAVONLY") || !strings.Contains(string(nomain.HTML), "Body text without a main element.") {
+		t.Fatalf("nomain output = %s", nomain.HTML)
+	}
+	if nomain.Title != "No Main Page" {
+		t.Fatalf("nomain Title = %q, want %q", nomain.Title, "No Main Page")
+	}
+
+	inline := []byte(`<html><head><title>Form Page</title></head><body><p>KEEPFORM</p><form><label>FORMLABEL</label></form></body></html>`)
+	form, err := FromHTML(inline, Rules{Fallback: "form"})
+	if err != nil {
+		t.Fatalf("FromHTML form: %v", err)
+	}
+	if !strings.Contains(string(form.HTML), "KEEPFORM") || strings.Contains(string(form.HTML), "FORMLABEL") {
+		t.Fatalf("form output = %s", form.HTML)
+	}
+}
+
+func TestFromHTMLSelectorsWithoutMatchFail(t *testing.T) {
+	_, err := FromHTML(readFixture(t, htmlFixtures+fixtureIndex), Rules{Content: mustSelectors(t, "article"), Fallback: nameIndex})
+	if !errors.Is(err, ErrNoContentMatch) {
+		t.Fatalf("FromHTML error = %v, want ErrNoContentMatch", err)
+	}
+}
+
+func TestFromHTMLEmptyContentFails(t *testing.T) {
+	_, err := FromHTML(readFixture(t, htmlFixtures+"empty.html"), Rules{Content: mustSelectors(t, selectorMain), Fallback: "empty"})
+	if !errors.Is(err, ErrEmpty) {
+		t.Fatalf("FromHTML error = %v, want ErrEmpty", err)
+	}
+}
+
+func TestFromHTMLTitleOrder(t *testing.T) {
+	cases := []struct {
+		name, input, fallback string
+		titleRules            []string
+		want                  string
+	}{
+		{
+			name:       "title rule beats h1 and title tag",
+			input:      `<html><head><title>Tag Title</title></head><body><main><h1>Heading</h1><p class="lead">Rule Title</p></main></body></html>`,
+			titleRules: []string{".lead"},
+			want:       "Rule Title",
+		},
+		{
+			name:       "unmatched title rule falls back to h1",
+			input:      `<html><head><title>Tag Title</title></head><body><main><h1>Heading</h1></main></body></html>`,
+			titleRules: []string{".missing"},
+			want:       "Heading",
+		},
+		{
+			name:  "title tag when no h1",
+			input: `<html><head><title>Tag Title</title></head><body><main><p>Body</p></main></body></html>`,
+			want:  "Tag Title",
+		},
+		{
+			name:     "file name when nothing else",
+			input:    `<html><body><main><p>Body</p></main></body></html>`,
+			fallback: "file-name",
+			want:     "file-name",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rules := Rules{Content: mustSelectors(t, selectorMain), Title: mustPaths(t, c.titleRules...), Fallback: c.fallback}
+			doc, err := FromHTML([]byte(c.input), rules)
+			if err != nil {
+				t.Fatalf("FromHTML: %v", err)
+			}
+			if doc.Title != c.want {
+				t.Fatalf("Title = %q, want %q", doc.Title, c.want)
+			}
+		})
+	}
+}
+
+func TestFromHTMLWithoutAnyTitleFails(t *testing.T) {
+	_, err := FromHTML([]byte(`<html><body><main><p>Body</p></main></body></html>`), Rules{Content: mustSelectors(t, selectorMain)})
+	if !errors.Is(err, ErrNoTitle) {
+		t.Fatalf("FromHTML error = %v, want ErrNoTitle", err)
+	}
+}
+
+func TestFromMarkdownRendersGFMAndKeepsCode(t *testing.T) {
+	doc, err := FromMarkdown(readFixture(t, markdownFixtures+fixtureReadme), Rules{Fallback: nameReadme})
+	if err != nil {
+		t.Fatalf("FromMarkdown: %v", err)
+	}
+	if doc.Title != titleReadme {
+		t.Fatalf("Title = %q, want %q", doc.Title, titleReadme)
+	}
+	out := doc.HTML
+	root := parseOut(t, out)
+	if tables := findAll(root, "table"); len(tables) != 1 || len(findAll(tables[0], "td")) != 4 {
+		t.Fatalf("GFM table not kept as one table with four cells:\n%s", out)
+	}
+	if !bytes.Contains(out, []byte("<th>Name</th>")) || !bytes.Contains(out, []byte("<td>alpha</td>")) {
+		t.Fatalf("table cells lost:\n%s", out)
+	}
+	if !bytes.Contains(out, []byte(`class="language-go"`)) || !bytes.Contains(out, []byte("\treturn ")) {
+		t.Fatalf("fenced code lost its language or indentation:\n%s", out)
+	}
+	if h2 := findAll(root, "h2"); len(h2) != 1 || h2[0].FirstChild == nil {
+		t.Fatalf("h2 missing:\n%s", out)
+	} else if id, _ := attrVal(h2[0], "id"); id != "install" {
+		t.Fatalf("h2 id = %q, want install", id)
+	}
+	details := findAll(root, "details")
+	if len(details) != 1 {
+		t.Fatalf("details elements = %d, want 1:\n%s", len(details), out)
+	}
+	if _, open := attrVal(details[0], "open"); !open {
+		t.Fatalf("details lost open attribute:\n%s", out)
+	}
+	if !bytes.Contains(out, []byte(`href="other.md"`)) {
+		t.Fatalf("relative link to other.md lost:\n%s", out)
+	}
+	if !bytes.Contains(out, []byte("<del>struck</del>")) {
+		t.Fatalf("strikethrough lost:\n%s", out)
+	}
+	if bytes.Contains(out, []byte("MDSCRIPTTEXT")) {
+		t.Fatalf("raw script text kept:\n%s", out)
+	}
+}
+
+func TestFromMarkdownUsesFileNameWithoutHeading(t *testing.T) {
+	doc, err := FromMarkdown(readFixture(t, markdownFixtures+fixtureNotitle), Rules{Fallback: nameNotitle})
+	if err != nil {
+		t.Fatalf("FromMarkdown: %v", err)
+	}
+	if doc.Title != nameNotitle {
+		t.Fatalf("Title = %q, want %q", doc.Title, nameNotitle)
+	}
+	if _, err := FromMarkdown(readFixture(t, markdownFixtures+fixtureNotitle), Rules{}); !errors.Is(err, ErrNoTitle) {
+		t.Fatalf("FromMarkdown without fallback error = %v, want ErrNoTitle", err)
+	}
+}
+
+func TestExtractionIsDeterministic(t *testing.T) {
+	inputs := []struct {
+		name string
+		run  func() (Doc, error)
+	}{
+		{"html", func() (Doc, error) {
+			return FromHTML(readFixture(t, htmlFixtures+fixtureIndex), Rules{Content: mustSelectors(t, selectorMain), Fallback: nameIndex})
+		}},
+		{"markdown", func() (Doc, error) {
+			return FromMarkdown(readFixture(t, markdownFixtures+fixtureReadme), Rules{Fallback: nameReadme})
+		}},
+		{"malicious html", func() (Doc, error) {
+			return FromHTML(readFixture(t, maliciousFixtures+fixturePage), Rules{Fallback: namePage})
+		}},
+	}
+	for _, in := range inputs {
+		t.Run(in.name, func(t *testing.T) {
+			first, err := in.run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			second, err := in.run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(first.HTML, second.HTML) || first.Title != second.Title {
+				t.Fatalf("two runs differ:\n%s\n---\n%s", first.HTML, second.HTML)
+			}
+		})
+	}
+}
