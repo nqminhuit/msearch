@@ -327,3 +327,110 @@ func TestExtractionIsDeterministic(t *testing.T) {
 		})
 	}
 }
+
+const (
+	evilHost = "evil.example"
+	keepPara = "<p>text</p>"
+)
+
+func TestFromHTMLTopLevelRemoteImgIsDropped(t *testing.T) {
+	raw := `<html><body><img src="https://` + evilHost + `/x.png" alt="a">` + keepPara + `</body></html>`
+	doc, err := FromHTML([]byte(raw), Rules{Fallback: "page"})
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	out := string(doc.HTML)
+	if strings.Contains(out, evilHost) || strings.Contains(out, "<img") {
+		t.Fatalf("top-level remote img kept:\n%s", out)
+	}
+	if !doc.Partial || !slices.Contains(doc.Warnings, warnRemoteOnly) {
+		t.Fatalf("Partial = %v, Warnings = %q; want partial with %q", doc.Partial, doc.Warnings, warnRemoteOnly)
+	}
+}
+
+func TestFromHTMLTopLevelProtocolRelativeLinkLosesHref(t *testing.T) {
+	cases := []struct{ name, href string }{
+		{"protocol relative", "//" + evilHost + "/y"},
+		{"backslash", `\\` + evilHost + `/y`},
+		{"leading space", " //" + evilHost + "/y"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			raw := `<html><body><a href="` + c.href + `">y</a>` + keepPara + `</body></html>`
+			doc, err := FromHTML([]byte(raw), Rules{Fallback: "page"})
+			if err != nil {
+				t.Fatalf("FromHTML: %v", err)
+			}
+			out := string(doc.HTML)
+			if strings.Contains(out, "href") || strings.Contains(out, evilHost) {
+				t.Fatalf("top-level protocol-relative link kept:\n%s", out)
+			}
+			if want := "y\n" + keepPara; out != want {
+				t.Fatalf("output = %q, want %q", out, want)
+			}
+		})
+	}
+}
+
+func TestFromHTMLTopLevelDataImgIsDropped(t *testing.T) {
+	raw := `<html><body><img src="data:image/png;base64,AAAA" alt="d">` + keepPara + `</body></html>`
+	doc, err := FromHTML([]byte(raw), Rules{Fallback: "page"})
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	out := string(doc.HTML)
+	if strings.Contains(out, "data:") || strings.Contains(out, "<img") {
+		t.Fatalf("top-level data img kept:\n%s", out)
+	}
+	if !doc.Partial || !slices.Contains(doc.Warnings, warnDataImage) {
+		t.Fatalf("Partial = %v, Warnings = %q; want partial with %q", doc.Partial, doc.Warnings, warnDataImage)
+	}
+}
+
+func TestFromHTMLTopLevelRelativeImgIsKept(t *testing.T) {
+	raw := `<html><body><img src="ok.png" alt="ok">` + keepPara + `</body></html>`
+	doc, err := FromHTML([]byte(raw), Rules{Fallback: "page"})
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	if out := string(doc.HTML); !strings.Contains(out, `<img src="ok.png" alt="ok"/>`) {
+		t.Fatalf("relative img dropped:\n%s", out)
+	}
+	if doc.Partial || len(doc.Warnings) != 0 {
+		t.Fatalf("Partial = %v, Warnings = %q; want a complete document", doc.Partial, doc.Warnings)
+	}
+}
+
+func TestFromHTMLSelectedRemoteImgLeavesNoContent(t *testing.T) {
+	raw := `<html><body><img class="hero" src="https://` + evilHost + `/x.png"></body></html>`
+	_, err := FromHTML([]byte(raw), Rules{Content: mustSelectors(t, ".hero"), Fallback: "page"})
+	if !errors.Is(err, ErrEmpty) {
+		t.Fatalf("FromHTML error = %v, want ErrEmpty", err)
+	}
+}
+
+func TestFromHTMLSelectedProtocolRelativeLinkLosesHref(t *testing.T) {
+	raw := `<html><body><a href="//` + evilHost + `/y">link text</a></body></html>`
+	doc, err := FromHTML([]byte(raw), Rules{Content: mustSelectors(t, "a"), Fallback: "page"})
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	out := string(doc.HTML)
+	if strings.Contains(out, "href") || strings.Contains(out, evilHost) || !strings.Contains(out, "link text") {
+		t.Fatalf("selected link output = %q; want the text without href", out)
+	}
+}
+
+func TestFromMarkdownTopLevelRemoteImgIsDropped(t *testing.T) {
+	raw := "# T\n\n<img src=\"https://" + evilHost + "/x.png\">\n\ntext\n"
+	doc, err := FromMarkdown([]byte(raw), Rules{Fallback: "page"})
+	if err != nil {
+		t.Fatalf("FromMarkdown: %v", err)
+	}
+	if out := string(doc.HTML); strings.Contains(out, evilHost) {
+		t.Fatalf("raw html remote img kept:\n%s", out)
+	}
+	if !doc.Partial || !slices.Contains(doc.Warnings, warnRemoteOnly) {
+		t.Fatalf("Partial = %v, Warnings = %q; want partial with %q", doc.Partial, doc.Warnings, warnRemoteOnly)
+	}
+}

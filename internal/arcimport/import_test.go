@@ -23,25 +23,26 @@ const (
 	fixtureMarkdown  = "../../testdata/archive/markdown"
 	fixtureMalicious = "../../testdata/archive/malicious"
 
-	testSourceID   = "local-docs"
-	testVersion    = "v1"
-	testLicense    = "CC-BY-4.0"
-	reasonWarnRmt  = "remote image omitted"
-	titleIndex     = "Synthetic Guide Introduction"
-	titleReadme    = "Synthetic Readme"
-	leakMarker     = "SECRETLEAK"
-	fileIndex      = "index.html"
-	fileA          = "a.html"
-	fileSetup      = "guide/setup.html"
-	fileNoMain     = "nomain.html"
-	fileEmpty      = "empty.html"
-	fileLink       = "link.html"
-	fileLinkDir    = "linkdir"
-	filePipeHTML   = "pipe.html"
-	fileBig        = "big.html"
-	fileSmall      = "small.html"
-	smallPage      = `<html><head><title>Small</title></head><body><main><p>Small synthetic page.</p></main></body></html>`
-	emptyIndexPage = `<html><body><main> </main></body></html>`
+	testSourceID         = "local-docs"
+	testVersion          = "v1"
+	testLicense          = "CC-BY-4.0"
+	attributionSynthetic = "Synthetic contributors"
+	reasonWarnRmt        = "remote image omitted"
+	titleIndex           = "Synthetic Guide Introduction"
+	titleReadme          = "Synthetic Readme"
+	leakMarker           = "SECRETLEAK"
+	fileIndex            = "index.html"
+	fileA                = "a.html"
+	fileSetup            = "guide/setup.html"
+	fileNoMain           = "nomain.html"
+	fileEmpty            = "empty.html"
+	fileLink             = "link.html"
+	fileLinkDir          = "linkdir"
+	filePipeHTML         = "pipe.html"
+	fileBig              = "big.html"
+	fileSmall            = "small.html"
+	smallPage            = `<html><head><title>Small</title></head><body><main><p>Small synthetic page.</p></main></body></html>`
+	emptyIndexPage       = `<html><body><main> </main></body></html>`
 )
 
 var (
@@ -63,13 +64,13 @@ func mainSelectors(t *testing.T) []config.Selector {
 
 func htmlSource(t *testing.T, root string) config.ArchiveSource {
 	return config.ArchiveSource{ID: testSourceID, Collection: config.CollectionDocs, Type: config.ArchiveTypeLocalHTML,
-		Enabled: true, Root: root, Version: testVersion, License: testLicense, Attribution: "Synthetic contributors",
+		Enabled: true, Root: root, Version: testVersion, License: testLicense, Attribution: attributionSynthetic,
 		Content: mainSelectors(t)}
 }
 
 func markdownSource(root string) config.ArchiveSource {
 	return config.ArchiveSource{ID: testSourceID, Collection: config.CollectionDocs, Type: config.ArchiveTypeLocalMarkdown,
-		Enabled: true, Root: root, Version: testVersion, License: testLicense, Attribution: "Synthetic contributors"}
+		Enabled: true, Root: root, Version: testVersion, License: testLicense, Attribution: attributionSynthetic}
 }
 
 // copyFixture copies a fixture tree into a fresh temporary root that tests may mutate.
@@ -378,6 +379,9 @@ func TestMarkdownImportUsesRootRelativeKeys(t *testing.T) {
 		if meta.Version != testVersion || meta.License != testLicense {
 			t.Errorf("%s: version %q license %q", key, meta.Version, meta.License)
 		}
+		if meta.Attribution != attributionSynthetic {
+			t.Errorf("%s: attribution %q, want %q", key, meta.Attribution, attributionSynthetic)
+		}
 	}
 }
 
@@ -435,7 +439,7 @@ var allowedElements = map[string]bool{
 var hostileText = []string{
 	"FORMTEXT", "IFRAMETEXT", "OBJECTTEXT", "SVGTEXT", "SVGSCRIPT", "MATHTEXT", "TPLTEXT", "NOSCRIPTTEXT",
 	"SCRIPTTEXT", "STYLEMARK", "JSLINK", "ENTJS", "WSJS", "DATAURL", "alert(", "steal(", "evil.example.net",
-	"file:///", "MDSCRIPTTEXT", "MDIFRAMETEXT", "MDJS", "MDONERROR",
+	"file:///", "MDSCRIPTTEXT", "MDIFRAMETEXT", "MDJS", "MDONERROR", "MXSSNOSCRIPT", "MXSSTPL",
 }
 
 // assertSanitized checks one stored content file: allowed elements and attributes, safe URLs, no hostile text.

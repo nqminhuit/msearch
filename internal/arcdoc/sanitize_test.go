@@ -41,7 +41,7 @@ var (
 var hostileMarkers = []string{
 	"FORMTEXT", "IFRAMETEXT", "OBJECTTEXT", "SVGTEXT", "SVGSCRIPT", "MATHTEXT", "TPLTEXT", "NOSCRIPTTEXT",
 	"SCRIPTTEXT", "STYLEMARK", "JSLINK", "ENTJS", "WSJS", "DATAURL", "alert(", "steal(", "evil.example.net",
-	"file:///", "MDSCRIPTTEXT", "MDIFRAMETEXT", "MDJS", "MDONERROR",
+	"file:///", "MDSCRIPTTEXT", "MDIFRAMETEXT", "MDJS", "MDONERROR", "MXSSNOSCRIPT", "MXSSTPL",
 }
 
 // badURL reports whether raw is protocol-relative or uses a scheme outside allowed.
