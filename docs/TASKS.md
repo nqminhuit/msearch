@@ -111,6 +111,7 @@ A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 r
   - Opt-in image fetching with a content-type allowlist and byte limits, and `asset_hosts` for images on other hosts. `hymncrawl` does not enable any of it.
   - Conditional requests with `ETag` and `Last-Modified`; a 304 updates the state database only.
   - A failed or incomplete update keeps the last good copy.
+  - Resolve absolute links in archived pages by `canonical_url` at read time, so links to archived URLs become local (deferred from A4). This needs an index on `canonical_url` in `archive.sqlite` and a `SchemaVersion` bump.
 - **Done when:** against a loopback fixture server, an article with an image is archived once, an unchanged recheck stores nothing new, a changed page updates, a failed fetch keeps the old copy, and the SSRF and redirect tests are refused.
 
 ### [ ] A6: scoped crawling

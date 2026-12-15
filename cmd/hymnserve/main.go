@@ -14,9 +14,12 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"msearch/internal/archive"
+	"msearch/internal/arcsearch"
 	"msearch/internal/search"
 	"msearch/internal/web"
 )
@@ -25,6 +28,7 @@ const (
 	defaultListen   = "127.0.0.1:8080"
 	startupTimeout  = 5 * time.Second
 	shutdownTimeout = 5 * time.Second
+	archiveWarning  = "no valid archive index loaded; build one with arcindex and restart"
 )
 
 func main() {
@@ -42,8 +46,10 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 	flags.SetOutput(stderr)
 	indexPath := flags.String("index", "", "local immutable search SQLite filename; absent or invalid means not ready")
 	listen := flags.String("listen", defaultListen, "literal IP and numeric port; default loopback, pass e.g. 0.0.0.0:8080 explicitly to listen on all interfaces")
+	archiveDir := flags.String("archive-dir", "", "offline archive directory; enables /archive/ routes")
+	archiveIndex := flags.String("archive-index", "", "archive search SQLite filename; default is archive.sqlite inside -archive-dir")
 	flags.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: hymnserve -index PATH [-listen ADDRESS:PORT]")
+		fmt.Fprintln(stderr, "Usage: hymnserve -index PATH [-listen ADDRESS:PORT] [-archive-dir DIR [-archive-index PATH]]")
 		flags.PrintDefaults()
 	}
 	if err := flags.Parse(args); err != nil {
@@ -54,6 +60,9 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 	}
 	if flags.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
+	}
+	if *archiveIndex != "" && *archiveDir == "" {
+		return errors.New("-archive-index requires -archive-dir")
 	}
 	addr, err := listenAddress(*listen)
 	if err != nil {
@@ -67,6 +76,13 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 	if idx != nil {
 		defer idx.Close()
 	}
+	var arc *arcsearch.Index
+	if *archiveDir != "" {
+		arc = openArchive(ctx, *archiveDir, *archiveIndex, logger)
+		if arc != nil {
+			defer arc.Close()
+		}
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -75,8 +91,16 @@ func run(ctx context.Context, args []string, stderr io.Writer, logger *slog.Logg
 		return fmt.Errorf("listen: %w", err)
 	}
 	defer listener.Close()
-	logger.Info("serving hymn search", "address", listener.Addr().String(), "ready", idx != nil)
-	return serve(ctx, newServer(web.New(idx, logger)), listener)
+	fields := []any{"address", listener.Addr().String(), "ready", idx != nil}
+	var handler http.Handler
+	if *archiveDir != "" {
+		fields = append(fields, "archive_ready", arc != nil)
+		handler = web.NewWithArchive(idx, web.Archive{Dir: *archiveDir, Index: arc}, logger)
+	} else {
+		handler = web.New(idx, logger)
+	}
+	logger.Info("serving hymn search", fields...)
+	return serve(ctx, newServer(handler), listener)
 }
 
 func listenAddress(raw string) (netip.AddrPort, error) {
@@ -99,6 +123,25 @@ func openIndex(ctx context.Context, path string, logger *slog.Logger) *search.In
 	idx, err := search.Open(ctx, path)
 	if err != nil {
 		logger.Warn("no valid search index loaded; supply a built local snapshot and restart")
+		return nil
+	}
+	return idx
+}
+
+// openArchive returns nil, after one warning, when the directory or index is unusable; the archive then serves 503.
+func openArchive(ctx context.Context, dir, indexPath string, logger *slog.Logger) *arcsearch.Index {
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		logger.Warn(archiveWarning)
+		return nil
+	}
+	if indexPath == "" {
+		indexPath = filepath.Join(dir, archive.SnapshotName)
+	}
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+	defer cancel()
+	idx, err := arcsearch.Open(ctx, indexPath)
+	if err != nil {
+		logger.Warn(archiveWarning)
 		return nil
 	}
 	return idx

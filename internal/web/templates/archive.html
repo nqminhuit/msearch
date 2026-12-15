@@ -1,0 +1,90 @@
+{{define "archive-header" -}}
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.}} — Kho tài liệu</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <nav><a href="/">Tìm thánh ca</a> · <a href="/archive/">Kho tài liệu</a></nav>
+  </header>
+  <main>
+{{- end}}
+{{define "archive-footer" -}}
+  </main>
+</body>
+</html>
+{{- end}}
+
+{{define "archive-search" -}}
+{{template "archive-header" "Tìm kiếm"}}
+<h1>Kho tài liệu</h1>
+<form action="/archive/" method="get" role="search">
+  <label>Từ khóa <input name="q" value="{{.Query.Text}}" maxlength="500"></label>
+  {{range .Selects}}
+  <label>{{.Label}}
+    <select name="{{.Name}}">
+      <option value="">Tất cả</option>
+      {{range .Options}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Value}}</option>{{end}}
+    </select>
+  </label>
+  {{end}}
+  <button type="submit">Tìm kiếm</button>
+</form>
+{{if .Notice}}<p role="alert">{{.Notice}}</p>{{end}}
+{{if .Searched}}
+  {{if .Page.Results}}
+    <h2>Kết quả (trang {{.Page.Page}})</h2>
+    <ol class="results">
+    {{range .Page.Results}}
+      <li>
+        <h3><a href="{{.ReaderPath}}">{{.Title}}</a>{{if eq .Status "partial"}} <span class="badge">Bản lưu chưa đầy đủ</span>{{end}}</h3>
+        <p class="domain">{{.Collection}} · {{.SourceID}}{{if .Version}} · {{.Version}}{{end}}</p>
+        {{if .Snippet}}<p class="snippet">{{range .Snippet}}{{if .Match}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}</p>{{end}}
+      </li>
+    {{end}}
+    </ol>
+  {{else}}<p>Không tìm thấy kết quả trên trang {{.Page.Page}}.</p>{{end}}
+  {{if or .Prev .Next}}
+    <nav aria-label="Trang kết quả">
+      {{if .Prev}}<a rel="prev" href="{{.Prev}}">Trang trước</a>{{end}}
+      {{if .Next}}<a rel="next" href="{{.Next}}">Trang sau</a>{{end}}
+    </nav>
+  {{end}}
+{{else if not .Notice}}
+  <p>Kho có {{.DocumentCount}} tài liệu{{if .BuiltAt}}; chỉ mục tạo lúc {{.BuiltAt}} (UTC){{end}}.</p>
+{{end}}
+{{template "archive-footer"}}
+{{- end}}
+
+{{define "archive-message" -}}
+{{template "archive-header" "Thông báo"}}
+<h1>Kho tài liệu</h1>
+<p role="alert">{{.}}</p>
+{{template "archive-footer"}}
+{{- end}}
+
+{{define "archive-doc" -}}
+{{template "archive-header" .Meta.Title}}
+<h1>{{.Meta.Title}}</h1>
+{{if .Partial}}<p role="alert">Bản lưu chưa đầy đủ: một số hình ảnh hoặc nội dung không lưu được.</p>{{end}}
+<dl class="archive-meta">
+  <dt>Bộ sưu tập</dt><dd>{{.Meta.Collection}}</dd>
+  <dt>Nguồn</dt><dd>{{.Meta.SourceID}}</dd>
+  {{if .Meta.Version}}<dt>Phiên bản</dt><dd>{{.Meta.Version}}</dd>{{end}}
+  <dt>Ngày lưu</dt><dd><time datetime="{{.ArchivedAt}}">{{.Archived}}</time></dd>
+  {{if .Updated}}<dt>Cập nhật gốc</dt><dd><time datetime="{{.UpdatedAt}}">{{.Updated}}</time></dd>{{end}}
+  {{if .Meta.Authors}}<dt>Tác giả</dt><dd>{{range $i, $a := .Meta.Authors}}{{if $i}}, {{end}}{{$a}}{{end}}</dd>{{end}}
+  {{if .Meta.License}}<dt>Giấy phép</dt><dd>{{.Meta.License}}</dd>{{end}}
+  {{if .Meta.Attribution}}<dt>Ghi nhận</dt><dd>{{.Meta.Attribution}}</dd>{{end}}
+  {{if .Original}}<dt>Bản gốc</dt><dd><a class="arc-external" href="{{.Original}}" rel="noopener noreferrer">Bản gốc trực tuyến</a></dd>
+  {{else if .SourceFile}}<dt>Bản gốc</dt><dd class="address">Tệp gốc: {{.SourceFile}}</dd>{{end}}
+</dl>
+<article class="archive-doc">
+{{.Body}}
+</article>
+{{template "archive-footer"}}
+{{- end}}

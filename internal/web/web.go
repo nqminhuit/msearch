@@ -38,6 +38,9 @@ const (
 	catImages   = "images"
 	catGeneral  = "general"
 
+	hymnCSP    = "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+	archiveCSP = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+
 	formatHTML = "html"
 	formatJSON = "json"
 )
@@ -53,17 +56,26 @@ var (
 type searchFunc func(context.Context, search.Query) (search.Page, error)
 
 type handler struct {
-	find  searchFunc
-	meta  snapshot.Metadata
-	slots chan struct{}
+	find    searchFunc
+	meta    snapshot.Metadata
+	slots   chan struct{}
+	archive *archiveHandler // nil when the archive is disabled
 }
 
 // New serves one already-open immutable index, or reports unavailability if
 // index is nil. A nil logger disables request logging. The caller owns the index and closes it after the server stops.
 func New(index *search.Index, logger *slog.Logger) http.Handler {
+	return NewWithArchive(index, Archive{}, logger)
+}
+
+// NewWithArchive is New plus the /archive/ routes; see Archive for the disabled and unavailable cases.
+func NewWithArchive(index *search.Index, arc Archive, logger *slog.Logger) http.Handler {
 	h := newHandler(nil, snapshot.Metadata{})
 	if index != nil {
 		h = newHandler(index.Search, index.Metadata())
+	}
+	if arc.Dir != "" {
+		h.archive = newArchiveHandler(arc)
 	}
 	if logger == nil {
 		return h
@@ -76,7 +88,12 @@ func newHandler(find searchFunc, meta snapshot.Metadata) *handler {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	onArchive := h.archive != nil && isArchivePath(r.URL.Path)
+	if onArchive {
+		w.Header().Set("Content-Security-Policy", archiveCSP)
+	} else {
+		w.Header().Set("Content-Security-Policy", hymnCSP)
+	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Cache-Control", "no-store")
@@ -93,6 +110,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(r.URL.RawQuery) > maxRawQuery {
 		http.Error(w, "Tham số tìm kiếm quá dài.", http.StatusBadRequest)
+		return
+	}
+	if onArchive {
+		h.archive.serve(w, r)
 		return
 	}
 	switch r.URL.Path {
