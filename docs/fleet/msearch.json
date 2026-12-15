@@ -12,6 +12,10 @@
     {
       "name": "A1",
       "start": "Read docs/handoff/A1.md first (conductor brief), then docs/TASKS.md ticket A1 and the brief sections it names. Plan A1, show me the plan, then implement via stacea → chacea → review. Report STATUS lines to msearch-conductor."
+    },
+    {
+      "name": "A2",
+      "start": "Read docs/handoff/A2.md first (conductor brief), then docs/handoff/A1.md, docs/TASKS.md ticket A2 and the brief sections it names. Check the size, plan A2, show me the plan, then implement via stacea → chacea → review. Report STATUS lines to msearch-conductor."
     }
   ]
 }

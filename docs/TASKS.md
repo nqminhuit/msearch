@@ -22,13 +22,13 @@ This is the working checklist for the offline knowledge archive. The full requir
 ## Where we are
 
 - [x] Brief reviewed and committed.
-- [ ] **Next: A1.**
+- [ ] **Next: A2.**
 
 ## Milestone A: core archive
 
 The archive is usable for real after A4.
 
-### [ ] A1: archive config and store
+### [x] A1: archive config and store (#35)
 
 - **Branch:** `feat/archive-config-store`
 - **Goal:** the foundation everything else writes to. No binary yet.
