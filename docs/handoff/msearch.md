@@ -6,7 +6,7 @@ Set `msearch`, conductor `msearch-conductor`. Work: the offline knowledge archiv
 
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
-| A1 | Archive config, file layout, `archive-state.sqlite` (`migrations/archive/`), run lock, disk checks | started | – | – | worker plans, then stacea → chacea → review |
+| A1 | Archive config, file layout, `archive-state.sqlite` (`migrations/archive/`), run lock, disk checks | ready for review; 2 rounds done; local make green; CI running | [#35](https://github.com/nqminhuit/msearch/pull/35) | needs minh: merge OK in A1 pane after CI is green | merge; then start A2 (API for A2 in `docs/handoff/A1.md`) |
 | A2 | `arcingest import`/`status`: local HTML and Markdown, sanitizing, assets, path safety, idempotent | waiting on A1 | – | hard: A1 merged into `master` | start when A1 merges; worker checks size first and splits (e.g. A2b assets/path safety) if over about a week |
 | A3 | `arcindex` → `archive.sqlite`, archive search package, tokenizer chosen by tests | waiting on A2 | – | hard: A2 merged | start when A2 merges |
 | A4 | `hymnserve -archive-index/-archive-dir`, `/archive/` routes, reader, CSP, README | waiting on A3 | – | hard: A3 merged | start when A3 merges |
