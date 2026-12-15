@@ -183,37 +183,8 @@ func (src Source) validateWeb() error {
 	if !AllowsMode(src.ID, src.LyricMode) {
 		return errors.New(`lyric_mode must be "metadata-only" or "text"`)
 	}
-	if err := validUserAgent(src.UserAgent); err != nil {
+	if err := validCrawlScope(host, src.UserAgent, src.Seeds, src.Sitemaps, src.SitemapURLs, src.Pages, src.Follow, src.Skip); err != nil {
 		return err
-	}
-	if err := validURLs("seeds", src.Seeds, host); err != nil {
-		return err
-	}
-	if err := validURLs("sitemap_urls", src.SitemapURLs, host); err != nil {
-		return err
-	}
-	seeds := map[string]bool{}
-	for _, seed := range src.Seeds {
-		seeds[seed] = true
-	}
-	for _, u := range src.SitemapURLs {
-		if seeds[u] {
-			return fmt.Errorf("%q is in both seeds and sitemap_urls", u)
-		}
-	}
-	if src.Sitemaps != "" && src.Sitemaps != SitemapsRobots {
-		return errors.New(`sitemaps must be "" or "robots"`)
-	}
-	if len(src.Seeds) == 0 && src.Sitemaps == "" && len(src.SitemapURLs) == 0 {
-		return errors.New("seeds, sitemaps or sitemap_urls is required")
-	}
-	if src.Pages == nil {
-		return errors.New("pages is required")
-	}
-	for name, re := range map[string]*regexp.Regexp{"pages": src.Pages, "follow": src.Follow, "skip": src.Skip} {
-		if re != nil && (re.String() == "" || len(re.String()) > maxPatternBytes) {
-			return fmt.Errorf("%s must be 1 to %d bytes", name, maxPatternBytes)
-		}
 	}
 	if src.MaxPages < 0 || src.MaxPages > MaxMaxPages {
 		return fmt.Errorf("max_pages must be 1 to %d", MaxMaxPages)
@@ -229,6 +200,43 @@ func (src Source) validateWeb() error {
 	return src.validateAssets()
 }
 
+// validCrawlScope checks the discovery fields shared by hymn and archive web sources.
+func validCrawlScope(host, userAgent string, seedURLs []string, sitemapMode SitemapMode, sitemapURLList []string, pagesRE, followRE, skipRE *regexp.Regexp) error {
+	if err := validUserAgent(userAgent); err != nil {
+		return err
+	}
+	if err := validURLs("seeds", seedURLs, host); err != nil {
+		return err
+	}
+	if err := validURLs("sitemap_urls", sitemapURLList, host); err != nil {
+		return err
+	}
+	seeds := map[string]bool{}
+	for _, seed := range seedURLs {
+		seeds[seed] = true
+	}
+	for _, u := range sitemapURLList {
+		if seeds[u] {
+			return fmt.Errorf("%q is in both seeds and sitemap_urls", u)
+		}
+	}
+	if sitemapMode != "" && sitemapMode != SitemapsRobots {
+		return errors.New(`sitemaps must be "" or "robots"`)
+	}
+	if len(seedURLs) == 0 && sitemapMode == "" && len(sitemapURLList) == 0 {
+		return errors.New("seeds, sitemaps or sitemap_urls is required")
+	}
+	if pagesRE == nil {
+		return errors.New("pages is required")
+	}
+	for name, re := range map[string]*regexp.Regexp{"pages": pagesRE, "follow": followRE, "skip": skipRE} {
+		if re != nil && (re.String() == "" || len(re.String()) > maxPatternBytes) {
+			return fmt.Errorf("%s must be 1 to %d bytes", name, maxPatternBytes)
+		}
+	}
+	return nil
+}
+
 func (src Source) validateAssets() error {
 	if src.JSONLD && src.LyricMode != LyricModeText {
 		return errors.New(`json_ld requires lyric_mode "text"`)
@@ -239,15 +247,9 @@ func (src Source) validateAssets() error {
 	if len(src.Assets) > MaxAssetRules {
 		return fmt.Errorf("assets has more than %d rules", MaxAssetRules)
 	}
-	if len(src.AssetHosts) > MaxAssetHosts {
-		return fmt.Errorf("asset_hosts has more than %d entries", MaxAssetHosts)
-	}
-	hosts := map[string]bool{}
-	for _, h := range src.AssetHosts {
-		if !ValidAssetHost(h) || h == src.Origin || hosts[h] {
-			return fmt.Errorf("asset_hosts entry %q must be a unique https://host[:port] origin other than the source origin", h)
-		}
-		hosts[h] = true
+	hosts, err := validAssetHosts(src.AssetHosts, src.Origin)
+	if err != nil {
+		return err
 	}
 	for i, r := range src.Assets {
 		if err := r.validate(hosts[DriveOrigin], src.JSONLD); err != nil {
@@ -282,6 +284,20 @@ func (r AssetRule) validate(driveAllowed, jsonLD bool) error {
 		return fmt.Errorf("drive requires type %q and %s in asset_hosts", AssetTypePDF, DriveOrigin)
 	}
 	return nil
+}
+
+func validAssetHosts(list []string, origin string) (map[string]bool, error) {
+	if len(list) > MaxAssetHosts {
+		return nil, fmt.Errorf("asset_hosts has more than %d entries", MaxAssetHosts)
+	}
+	hosts := map[string]bool{}
+	for _, h := range list {
+		if !ValidAssetHost(h) || h == origin || hosts[h] {
+			return nil, fmt.Errorf("asset_hosts entry %q must be a unique https://host[:port] origin other than the source origin", h)
+		}
+		hosts[h] = true
+	}
+	return hosts, nil
 }
 
 // ValidAssetHost reports whether h is an https://host[:port] origin with no path, query, fragment or credentials.
@@ -464,16 +480,8 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 	if err != nil {
 		return Source{}, err
 	}
-	// A pointer stays nil for both an absent field and JSON null; re-scan the
-	// raw object so an explicit null is rejected.
-	var present map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &present); err != nil {
+	if _, err := scanPresent(raw, "user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "skip", "max_pages", "content", "exclude", "title", "assets", "asset_hosts"); err != nil {
 		return Source{}, err
-	}
-	for _, name := range []string{"user_agent", "seeds", "sitemaps", "sitemap_urls", "follow", "pages", "skip", "max_pages", "content", "exclude", "title", "assets", "asset_hosts"} {
-		if v, ok := present[name]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			return Source{}, fmt.Errorf("field %q must not be null", name)
-		}
 	}
 	if maxPages != nil && *maxPages == 0 {
 		return Source{}, fmt.Errorf("max_pages must be 1 to %d", MaxMaxPages)
@@ -495,42 +503,21 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 		in   *string
 		out  **regexp.Regexp
 	}{{"follow", follow, &src.Follow}, {"pages", pages, &src.Pages}, {"skip", skip, &src.Skip}} {
-		if p.in == nil {
-			continue
+		if err := compilePattern(p.name, p.in, p.out); err != nil {
+			return Source{}, err
 		}
-		re, err := regexp.Compile(*p.in)
-		if err != nil {
-			return Source{}, fmt.Errorf("field %q: %w", p.name, err)
-		}
-		*p.out = re
 	}
 	if maxPages != nil {
 		src.MaxPages = *maxPages
 	}
-	for _, p := range []struct {
-		name string
-		in   *[]string
-		out  *[]Selector
-	}{{"content", content, &src.Content}, {"exclude", exclude, &src.Exclude}} {
-		if p.in == nil {
-			continue
-		}
-		for _, s := range *p.in {
-			sel, err := ParseSelector(s)
-			if err != nil {
-				return Source{}, fmt.Errorf("field %q: %w", p.name, err)
-			}
-			*p.out = append(*p.out, sel)
-		}
+	if src.Content, err = parseSelectors("content", content); err != nil {
+		return Source{}, err
 	}
-	if title != nil {
-		for _, t := range *title {
-			path, err := ParseSelectorPath(t)
-			if err != nil {
-				return Source{}, fmt.Errorf("field %q: %w", "title", err)
-			}
-			src.Title = append(src.Title, path)
-		}
+	if src.Exclude, err = parseSelectors("exclude", exclude); err != nil {
+		return Source{}, err
+	}
+	if src.Title, err = parseTitleSelectors(title); err != nil {
+		return Source{}, err
 	}
 	if assetHosts != nil {
 		src.AssetHosts = *assetHosts
@@ -545,6 +532,63 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 		}
 	}
 	return src, nil
+}
+
+// scanPresent returns the raw object's fields and rejects an explicit null in
+// any of nullChecked: a decoded pointer stays nil for both absent and null.
+func scanPresent(raw json.RawMessage, nullChecked ...string) (map[string]json.RawMessage, error) {
+	var present map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &present); err != nil {
+		return nil, err
+	}
+	for _, name := range nullChecked {
+		if v, ok := present[name]; ok && bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			return nil, fmt.Errorf("field %q must not be null", name)
+		}
+	}
+	return present, nil
+}
+
+func compilePattern(name string, in *string, out **regexp.Regexp) error {
+	if in == nil {
+		return nil
+	}
+	re, err := regexp.Compile(*in)
+	if err != nil {
+		return fmt.Errorf("field %q: %w", name, err)
+	}
+	*out = re
+	return nil
+}
+
+func parseSelectors(name string, in *[]string) ([]Selector, error) {
+	if in == nil {
+		return nil, nil
+	}
+	var out []Selector
+	for _, s := range *in {
+		sel, err := ParseSelector(s)
+		if err != nil {
+			return nil, fmt.Errorf("field %q: %w", name, err)
+		}
+		out = append(out, sel)
+	}
+	return out, nil
+}
+
+func parseTitleSelectors(in *[]string) ([]SelectorPath, error) {
+	if in == nil {
+		return nil, nil
+	}
+	var out []SelectorPath
+	for _, t := range *in {
+		path, err := ParseSelectorPath(t)
+		if err != nil {
+			return nil, fmt.Errorf("field %q: %w", "title", err)
+		}
+		out = append(out, path)
+	}
+	return out, nil
 }
 
 func decodeAssetRule(raw json.RawMessage) (AssetRule, error) {
