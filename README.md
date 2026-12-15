@@ -15,7 +15,7 @@ export GOPROXY=off GOTOOLCHAIN=local
 make fmt-check vet test test-race build
 ```
 
-`make build` writes `bin/hymncrawl`, `bin/hymnindex`, and `bin/hymnserve`.
+`make build` writes `bin/hymncrawl`, `bin/hymnindex`, `bin/hymnserve`, and `bin/arcingest`.
 
 ## Run the demo
 
@@ -223,9 +223,15 @@ GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=1 go test -tags sqlite_fts5 ./internal
 - `GET /about` shows the snapshot build time (not source freshness), content ID, and document count when available. It lists every source and its origin.
 - `GET /about?format=json` returns the same metadata as JSON with fields `schema_version`, `builder_version`, `normalization_version`, `built_at` (RFC3339 UTC), `content_id`, `document_count`, `source_counts`, `source_origins` and `source_asset_hosts` (objects, `{}` when empty). The field names are stable. With no valid index it returns HTTP 503 `{"error": ...}`; any other `format` value gets HTTP 400.
 
+## Archive import
+
+`arcingest import -config config/archive.example.json -dir "$archive" -source ID [-path DIR]` imports a local_html or local_markdown source into an existing archive directory and records the run. It prints one `source=... status=... archived=N unchanged=N ...` line, lists up to 20 issues on stderr, and exits 1 if the run did not complete or any file failed. Only one writer may use an archive directory at a time.
+
+`arcingest status -dir "$archive"` is read-only: it prints per-source document counts and the last run and last success.
+
 ## Container
 
-Build the image with `podman build -t msearch -f Containerfile .`. It holds `hymncrawl`, `hymnindex` and `hymnserve`, runs as a non-root user, and keeps all data in the `/data` volume; no index or state is baked in. Use a named volume (`-v msearch-data:/data`). For a bind mount under rootless podman, use `-v "$PWD/data:/data:Z,U"`.
+Build the image with `podman build -t msearch -f Containerfile .`. It holds `hymncrawl`, `hymnindex`, `hymnserve` and `arcingest`, runs as a non-root user, and keeps all data in the `/data` volume; no index or state is baked in. Use a named volume (`-v msearch-data:/data`). For a bind mount under rootless podman, use `-v "$PWD/data:/data:Z,U"`.
 
 Crawl and index inside the volume by overriding the entrypoint. This example imports the synthetic fixtures, so it mounts a config and fixture directory:
 
