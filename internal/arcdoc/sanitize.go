@@ -68,19 +68,26 @@ func (c *cleaner) clean(n *html.Node) {
 		case c.removable(ch):
 			c.noteRemoved(ch)
 			n.RemoveChild(ch)
-		case ch.Data == elemImg && !c.cleanImg(ch):
+		case !c.keep(ch):
 			n.RemoveChild(ch)
 		default:
-			if ch.Data == elemLinkAnchor {
-				cleanLink(ch)
-			}
 			c.clean(ch)
 		}
 		ch = next
 	}
-	if n.Type == html.ElementNode && n.Data == elemImg {
-		c.cleanImg(n)
+}
+
+// keep applies the img/link handling to one element and reports whether it stays.
+func (c *cleaner) keep(n *html.Node) bool {
+	switch {
+	case n.Type != html.ElementNode:
+		return true
+	case n.Data == elemImg:
+		return c.cleanImg(n)
+	case n.Data == elemLinkAnchor:
+		cleanLink(n)
 	}
+	return true
 }
 
 // cleanImg reports whether the img stays; images that are not relative to the file are dropped.
@@ -160,6 +167,10 @@ var (
 	scopePattern = regexp.MustCompile(`^(row|col|rowgroup|colgroup)$`)
 	olTypePat    = regexp.MustCompile(`^[1aAiI]$`)
 	boolPattern  = regexp.MustCompile(`^(reversed|open)?$`)
+	// relativeSrcPattern accepts only scheme-less, non-protocol-relative paths (no ':' before the first '/', '?' or '#').
+	relativeSrcPattern = regexp.MustCompile(`^(?:[^:/?#\\\x00-\x20\x7f][^:/?#\\\x00-\x1f\x7f]*(?:[/?#][^\\\x00-\x1f\x7f]*)?|/(?:[^/\\\x00-\x1f\x7f][^\\\x00-\x1f\x7f]*)?|[?#][^\\\x00-\x1f\x7f]*)$`)
+	// hrefPattern rejects protocol-relative ("//", "\\") links; bluemonday's scheme check still applies.
+	hrefPattern = regexp.MustCompile(`^(?:[^/\\\x00-\x20\x7f][^\x00-\x1f\x7f]*|/(?:[^/\\\x00-\x1f\x7f][^\x00-\x1f\x7f]*)?)?$`)
 )
 
 // policy is built once; bluemonday policies are safe for concurrent use.
@@ -175,9 +186,10 @@ func newPolicy() *bluemonday.Policy {
 		elemLinkAnchor, "span", "div", "section", "article", "details", "summary",
 	)
 	p.AllowAttrs("id").Matching(idPattern).Globally()
-	p.AllowAttrs(attrHref).OnElements(elemLinkAnchor)
+	p.AllowAttrs(attrHref).Matching(hrefPattern).OnElements(elemLinkAnchor)
 	p.AllowAttrs("title").OnElements(elemLinkAnchor, elemImg)
-	p.AllowAttrs(attrSrc, "alt").OnElements(elemImg)
+	p.AllowAttrs(attrSrc).Matching(relativeSrcPattern).OnElements(elemImg)
+	p.AllowAttrs("alt").OnElements(elemImg)
 	p.AllowAttrs("width", "height").Matching(sizePattern).OnElements(elemImg)
 	p.AllowAttrs("colspan", "rowspan").Matching(sizePattern).OnElements("td", "th")
 	p.AllowAttrs("scope").Matching(scopePattern).OnElements("td", "th")

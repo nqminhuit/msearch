@@ -95,6 +95,9 @@ func build(raw []byte, rules Rules) (Doc, error) {
 			st.noteRemoved(r)
 			continue
 		}
+		if !st.keep(r) {
+			continue
+		}
 		st.clean(r)
 		if rendered.Len() > 0 {
 			rendered.WriteByte('\n')
