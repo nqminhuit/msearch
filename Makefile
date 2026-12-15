@@ -29,7 +29,7 @@ test-race:
 
 build:
 	mkdir -p ./bin
-	$(GO) build -tags $(GO_TAGS) -o ./bin/ ./cmd/hymncrawl ./cmd/hymnindex ./cmd/hymnserve ./cmd/arcingest
+	$(GO) build -tags $(GO_TAGS) -o ./bin/ ./cmd/hymncrawl ./cmd/hymnindex ./cmd/hymnserve ./cmd/arcingest ./cmd/arcindex
 
 check-workspace:
 	@test -n "$$WORKSPACE" && test -d "$$WORKSPACE" || { \

@@ -7,7 +7,7 @@ COPY . .
 RUN GOFLAGS=-trimpath make build && mkdir /out-data
 
 FROM gcr.io/distroless/base-debian13:nonroot@sha256:e2508693f5a5a05b62823d9eb634ebd8038a2d38cfc5eb810036d84d53dae8f4
-COPY --from=build /src/bin/hymn* /src/bin/arcingest /usr/local/bin/
+COPY --from=build /src/bin/hymn* /src/bin/arcingest /src/bin/arcindex /usr/local/bin/
 COPY --from=build --chown=65532:65532 /out-data /data
 USER 65532:65532
 WORKDIR /data
