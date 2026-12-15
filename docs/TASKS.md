@@ -22,7 +22,7 @@ This is the working checklist for the offline knowledge archive. The full requir
 ## Where we are
 
 - [x] Brief reviewed and committed.
-- [ ] **Next: A2a.**
+- [ ] **Next: A2b and A3 (in parallel).**
 
 ## Milestone A: core archive
 
@@ -40,7 +40,7 @@ The archive is usable for real after A4.
   - Disk checks: archive budget and minimum free space; stop safely and report why.
 - **Done when:** a test can write a document, read it back from files alone, survive a simulated crash between the file write and the state write, and be refused when the quota is exceeded. Nothing opens `state.sqlite` or `search.sqlite`.
 
-### [ ] A2a: local HTML and Markdown import
+### [x] A2a: local HTML and Markdown import (#36)
 
 A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 run in parallel; A4 needs both.
 
