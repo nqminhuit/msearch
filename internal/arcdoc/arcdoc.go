@@ -82,6 +82,9 @@ func build(raw []byte, rules Rules) (Doc, error) {
 		}
 	} else {
 		body := findElement(doc, "body")
+		if body == nil { // frameset pages have no body
+			return Doc{}, ErrEmpty
+		}
 		for c := body.FirstChild; c != nil; c = c.NextSibling {
 			roots = append(roots, c)
 		}

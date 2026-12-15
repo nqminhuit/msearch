@@ -160,7 +160,7 @@ func urlKind(raw string) (scheme string, remote bool) {
 }
 
 var (
-	idPattern    = regexp.MustCompile(`^[A-Za-z0-9_:.\-]{1,128}$`)
+	idPattern    = regexp.MustCompile(`^[^\x00-\x20\x7f]{1,256}$`)
 	langPattern  = regexp.MustCompile(`^language-[A-Za-z0-9_+-]{1,32}$`)
 	sizePattern  = regexp.MustCompile(`^[0-9]{1,5}$`)
 	startPattern = regexp.MustCompile(`^-?[0-9]{1,9}$`)
@@ -186,6 +186,7 @@ func newPolicy() *bluemonday.Policy {
 		elemLinkAnchor, "span", "div", "section", "article", "details", "summary",
 	)
 	p.AllowAttrs("id").Matching(idPattern).Globally()
+	p.AllowAttrs("name").Matching(idPattern).OnElements(elemLinkAnchor)
 	p.AllowAttrs(attrHref).Matching(hrefPattern).OnElements(elemLinkAnchor)
 	p.AllowAttrs("title").OnElements(elemLinkAnchor, elemImg)
 	p.AllowAttrs(attrSrc).Matching(relativeSrcPattern).OnElements(elemImg)
