@@ -11,10 +11,12 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"msearch/internal/archive"
 	"msearch/internal/config"
@@ -427,4 +429,58 @@ func TestBadDataURIImagesWarnWithoutStoring(t *testing.T) {
 			}
 		})
 	}
+}
+
+// missingReason imports a page whose only image is src and returns the reason of its missing-image warning.
+func missingReason(t *testing.T, src string) string {
+	t.Helper()
+	root := t.TempDir()
+	writeIndex(t, root, `<img src="`+src+`">`)
+	rep, _ := runImport(t, root, testLimits())
+	for _, is := range rep.Issues {
+		if is.Path == fileIndex && is.Kind == archive.IssueWarning && strings.HasPrefix(is.Reason, "image missing: ") {
+			return is.Reason
+		}
+	}
+	t.Fatalf("issues = %+v, want an image missing warning", rep.Issues)
+	return ""
+}
+
+func TestImageLabelsWithControlCharactersAreQuoted(t *testing.T) {
+	cases := []struct{ name, src, label string }{
+		{"newline", "a%0Ab.png", "a\nb.png"},
+		{"escape sequence", "%1b[31mred.png", "\x1b[31mred.png"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			reason := missingReason(t, c.src)
+			if want := "image missing: " + strconv.Quote(c.label); reason != want {
+				t.Fatalf("reason = %q, want %q", reason, want)
+			}
+			if strings.ContainsAny(reason, "\n\x1b") {
+				t.Fatalf("reason %q keeps a raw control character", reason)
+			}
+		})
+	}
+}
+
+func TestLongImageLabelIsCappedOnRuneBoundary(t *testing.T) {
+	const suffix = "…"
+	// Components stay under the file name limit, so the image is reported missing, not unreadable.
+	t.Run("ascii", func(t *testing.T) {
+		reason := missingReason(t, strings.Repeat("x/", 150)+"x.png")
+		if want := "image missing: " + strings.Repeat("x/", 100) + suffix; reason != want {
+			t.Fatalf("reason = %q, want the 200-byte label and an ellipsis", reason)
+		}
+	})
+	t.Run("multibyte", func(t *testing.T) {
+		// The 200-byte cut lands inside a two-byte rune, so the label backs up to 199 bytes.
+		reason := missingReason(t, "a"+strings.Repeat("é/", 150)+"x.png")
+		if want := "image missing: a" + strings.Repeat("é/", 66) + suffix; reason != want {
+			t.Fatalf("reason = %q, want the label cut on a rune boundary", reason)
+		}
+		if !utf8.ValidString(reason) {
+			t.Fatalf("reason %q is not valid UTF-8", reason)
+		}
+	})
 }

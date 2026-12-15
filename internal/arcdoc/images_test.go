@@ -201,3 +201,41 @@ func TestNilImagesKeepsSrcAsWritten(t *testing.T) {
 		t.Fatalf("Partial = true with warnings %q", doc.Warnings)
 	}
 }
+
+func TestRemoteSourceBehindDataPlaceholderWarns(t *testing.T) {
+	const placeholder = "data:image/gif;base64,R0lGODlhAQABAAAAACw="
+	cases := []struct{ name, attrs string }{
+		{"data-src remote", `src="` + placeholder + `" data-src="https://cdn.example.net/real.jpg"`},
+		{"srcset remote", `src="` + placeholder + `" srcset="https://cdn.example.net/a.jpg 2x"`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fake := &fakeImages{}
+			doc, err := FromHTML(htmlWithBody(`<img `+c.attrs+`>`+keepPara), Rules{Fallback: "page", Images: fake.resolve})
+			if err != nil {
+				t.Fatalf("FromHTML: %v", err)
+			}
+			if !slices.Equal(fake.calls, []string{placeholder}) {
+				t.Fatalf("resolver calls = %q, want the data: placeholder", fake.calls)
+			}
+			if !doc.Partial || !slices.Contains(doc.Warnings, warnRemoteOnly) {
+				t.Fatalf("Partial = %v, Warnings = %q; want partial with %q", doc.Partial, doc.Warnings, warnRemoteOnly)
+			}
+		})
+	}
+}
+
+func TestLocalCandidateSuppressesRemoteWarning(t *testing.T) {
+	fake := &fakeImages{}
+	doc, err := FromHTML(htmlWithBody(`<img src="https://cdn.example.net/x.jpg" data-src="images/local.png">`+keepPara),
+		Rules{Fallback: "page", Images: fake.resolve})
+	if err != nil {
+		t.Fatalf("FromHTML: %v", err)
+	}
+	if !slices.Equal(fake.calls, []string{"images/local.png"}) {
+		t.Fatalf("resolver calls = %q, want the local data-src", fake.calls)
+	}
+	if doc.Partial || len(doc.Warnings) != 0 {
+		t.Fatalf("Partial = %v, Warnings = %q; want a complete document", doc.Partial, doc.Warnings)
+	}
+}
