@@ -2,14 +2,15 @@
 
 ## Board
 
-Set `msearch`, conductor `msearch-conductor`. Work: the offline knowledge archive, per [docs/TASKS.md](../TASKS.md) and the brief [docs/msearch-offline-knowledge-implementation.md](../msearch-offline-knowledge-implementation.md). "Merged" means merged into `master`. Each ticket has its own branch off `master` and follows the stacea → chacea → two review rounds flow. The chain is strict: a ticket starts only when the one before it is merged (minh, 2026-12-15).
+Set `msearch`, conductor `msearch-conductor`. Work: the offline knowledge archive, per [docs/TASKS.md](../TASKS.md) and the brief [docs/msearch-offline-knowledge-implementation.md](../msearch-offline-knowledge-implementation.md). "Merged" means merged into `master`. Each ticket has its own branch off `master` and follows the stacea → chacea → two review rounds flow. The chain is strict: a ticket starts only when the tickets it needs are merged (minh, 2026-12-15). A2 was split into A2a and A2b; after A2a, A2b and A3 run in parallel (minh, 2026-12-15). The conductor stops finished sessions without asking (minh).
 
 | Ticket | Goal | State | PR | Blocker | Next |
 |---|---|---|---|---|---|
-| A1 | Archive config, file layout, `archive-state.sqlite` (`migrations/archive/`), run lock, disk checks | merged (4b070e2) | [#35](https://github.com/nqminhuit/msearch/pull/35) | – | done; API notes in `docs/handoff/A1.md`; ask minh whether to stop the A1 session |
-| A2 | `arcingest import`/`status`: local HTML and Markdown, sanitizing, assets, path safety, idempotent | started | – | – | worker checks size (split into A2b assets/path safety if over about a week), plans, minh approves in A2 pane |
-| A3 | `arcindex` → `archive.sqlite`, archive search package, tokenizer chosen by tests | waiting on A2 | – | hard: A2 merged | start when A2 merges |
-| A4 | `hymnserve -archive-index/-archive-dir`, `/archive/` routes, reader, CSP, README | waiting on A3 | – | hard: A3 merged | start when A3 merges |
+| A1 | Archive config, file layout, `archive-state.sqlite` (`migrations/archive/`), run lock, disk checks | merged (4b070e2) | [#35](https://github.com/nqminhuit/msearch/pull/35) | – | done; API notes in `docs/handoff/A1.md`; session stopped |
+| A2a | `arcingest import`/`status`: local HTML and Markdown, extraction, sanitizing, path safety, idempotent, run reports (`0002`). Session `A2` | planned; deps approved (bluemonday v1.0.27 + douceur, gorilla/css; goldmark v1.8.7) | – | needs minh: plan approval in A2 pane | implement on `feat/archive-local-import` off `origin/master` |
+| A2b | Local image assets: store method with limit checks, SHA-256 dedup, `src` rewrite, missing assets reported | waiting on A2a | – | hard: A2a merged; soft: A3 (A2b changes `content.html` images, A3 indexes it) | start with A3 when A2a merges |
+| A3 | `arcindex` → `archive.sqlite`, archive search package, tokenizer chosen by tests | waiting on A2a | – | hard: A2a merged; soft: A2b | start with A2b when A2a merges |
+| A4 | `hymnserve -archive-index/-archive-dir`, `/archive/` routes, reader, CSP, README | waiting on A2b + A3 | – | hard: A2b and A3 merged | start when both merge |
 | You: first real sources | Load Go, SQLite, PostgreSQL, Git, JDK docs; record numbers; decide B1 before or after A5/A6 | waiting on A4 | – | A4 merged | minh |
 | A5 | `arcingest archive <url>` via `internal/crawl`, opt-in images, conditional GET | waiting on A4 + your load step | – | hard: A4 merged | start after minh's load step |
 | A6 | `arcingest crawl`: scoped discovery, resume, refresh policy | waiting on A5 | – | hard: A5 merged | start when A5 merges |

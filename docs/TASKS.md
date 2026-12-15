@@ -5,7 +5,7 @@ This is the working checklist for the offline knowledge archive. The full requir
 ## How to use this file
 
 - Start here. Before working on any ticket, read the brief's sections 2.1 (repository facts) and 2.2 (settled decisions), then the brief sections the ticket names. Where this file and the brief disagree, the brief wins; fix this file.
-- Do the tickets top to bottom. Start a ticket only when the one before it is merged.
+- Do the tickets top to bottom. Start a ticket only when the tickets it needs are merged.
 - Tick the box when the ticket's pull request is merged, and write the PR number next to it.
 - "You" steps are things the owner does by hand (downloads, real imports, decisions). Agents never do them.
 - If a ticket turns out wrong or too big, fix this file and the brief first, then continue.
@@ -22,7 +22,7 @@ This is the working checklist for the offline knowledge archive. The full requir
 ## Where we are
 
 - [x] Brief reviewed and committed.
-- [ ] **Next: A2.**
+- [ ] **Next: A2a.**
 
 ## Milestone A: core archive
 
@@ -40,7 +40,9 @@ The archive is usable for real after A4.
   - Disk checks: archive budget and minimum free space; stop safely and report why.
 - **Done when:** a test can write a document, read it back from files alone, survive a simulated crash between the file write and the state write, and be refused when the quota is exceeded. Nothing opens `state.sqlite` or `search.sqlite`.
 
-### [ ] A2: local HTML and Markdown import
+### [ ] A2a: local HTML and Markdown import
+
+A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 run in parallel; A4 needs both.
 
 - **Branch:** `feat/archive-local-import`
 - **Needs:** A1.
@@ -49,15 +51,26 @@ The archive is usable for real after A4.
   - New `arcingest` binary with `import` and `status`, wired into the Makefile and Containerfile.
   - Extraction with content selectors and a generic fallback; an empty or clearly incomplete extraction is a reported failure that keeps the last good copy.
   - Sanitized HTML (strict allowlist; scripts, forms, iframes, inline styles and active SVG removed) and a plain-text version that keeps headings and code (brief §4.3, §6.2).
-  - Local images copied as assets, deduplicated by SHA-256; missing assets reported.
-  - Path safety: stay inside the configured root, reject traversal and unsafe symlinks.
-  - Rerunning an import changes nothing if the input is unchanged. An ingestion report is printed and stored.
+  - Local `<img>` kept with its authored relative `src`; remote, `data:` and inline-SVG images dropped, and the document marked partial with a warning.
+  - Path safety: stay inside the configured root, reject traversal, unsafe symlinks and special files.
+  - Rerunning an import changes nothing if the input is unchanged. An ingestion report is printed and stored (migration `0002`).
 - **Done when:** importing the invented HTML and Markdown fixtures twice gives the same archive, with code blocks, tables, headings and attribution intact, and the malicious-HTML fixtures come out clean.
+
+### [ ] A2b: local image assets
+
+- **Branch:** `feat/archive-assets`
+- **Needs:** A2a. Runs in parallel with A3.
+- **Goal:** archived documents keep their local images.
+- **Build:**
+  - A store method that writes assets under the archive limits, deduplicated by SHA-256 under `assets/`.
+  - Local images copied as assets and their `src` rewritten; `srcset` and lazy-loading attributes handled; missing assets mark the document partial and are reported.
+  - Asset paths use A2a's root handling (same path safety).
+- **Done when:** importing the invented fixtures twice stores each image once, shared images are deduplicated, a missing image is reported, and a quota-exceeding asset is refused with nothing written.
 
 ### [ ] A3: archive index and search
 
 - **Branch:** `feat/archive-index-search`
-- **Needs:** A2.
+- **Needs:** A2a. Runs in parallel with A2b.
 - **Goal:** build a searchable snapshot from the archive files.
 - **Build:**
   - New `arcindex` binary, wired into the Makefile and Containerfile. It reads archive files only, writes a new read-only `archive.sqlite`, and never overwrites a file.
@@ -69,7 +82,7 @@ The archive is usable for real after A4.
 ### [ ] A4: reader and web integration
 
 - **Branch:** `feat/archive-reader`
-- **Needs:** A3.
+- **Needs:** A2b and A3.
 - **Goal:** search and read the archive in the browser. This is the first usable release.
 - **Build:**
   - `hymnserve` flags `-archive-index` and `-archive-dir`; without them it behaves exactly as today.
@@ -122,7 +135,7 @@ The archive is usable for real after A4.
 
 - **Branch:** `feat/archive-devdocs`
 - **Needs:** A4 (A5 and A6 are not required).
-- **Goal:** import DevDocs documentation sets through the same pipeline as A2.
+- **Goal:** import DevDocs documentation sets through the same pipeline as A2a and A2b.
 - **Build:** an `arcingest import` source type for a documented, pinned DevDocs format, keeping each set's version, attribution and license.
 - **Done when:** invented fixtures in the DevDocs format import, index and read correctly, and two versions of the same set stay separate.
 
