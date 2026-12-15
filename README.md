@@ -239,7 +239,7 @@ Import: run `arcingest import -config "$cfg" -dir "$archive" -source ID` for eac
 
 Index: `arcindex -dir "$archive"` writes `$archive/archive.sqlite` and never overwrites an existing file. To rebuild, write a new file with `arcindex -dir "$archive" -out "$archive/archive-new.sqlite"`, stop the server, `mv "$archive/archive-new.sqlite" "$archive/archive.sqlite"`, and start it again. The snapshot is mode 0600, so build it as the user that runs `hymnserve`.
 
-Serve: `hymnserve -index "$data/search.sqlite" -archive-dir "$archive"` , with the hymn index from Live crawl above (add `-archive-index PATH` for an archive index elsewhere; it needs `-archive-dir`). Without these flags `/archive/` is a 404 and nothing else changes.
+Serve: `hymnserve -index "$data/search.sqlite" -archive-dir "$archive"`, with the hymn index from Live crawl above (add `-archive-index PATH` for an archive index elsewhere; it needs `-archive-dir`). Without these flags `/archive/` is a 404 and nothing else changes.
 
 - `GET /archive/` searches with `q` plus the optional exact filters `collection`, `source` and `version` (and `page`, 1–50). Queries are limited to 500 characters and 32 words; 20 results per page.
 - `GET /archive/doc/<id>` reads one document with its metadata (source, version, archived date, license, attribution) and a notice when the copy is partial. Links to archived documents of the same collection, source and version become local, links to the web are marked as external, and links to anything else are shown as unarchived.
