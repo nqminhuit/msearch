@@ -87,7 +87,7 @@ A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 r
 - **Build:**
   - `hymnserve` flags `-archive-index` and `-archive-dir`; without them it behaves exactly as today.
   - Routes `/archive/` (search), `/archive/doc/<id>` (reader) and `/archive/asset/<sha256>`.
-  - Reader page: title, source, version, archived date, license and attribution, partial or stale status, and a labelled link to the original.
+  - Reader page: title, source, version, archived date, license and attribution, partial status, and a labelled link to the original (text "Tệp gốc: <path>" for local imports). Stale status moved to A6 (minh, 2026-12-15).
   - Links resolved at read time: archived targets become local links, others are shown as external or unarchived. Nothing is ever fetched while reading or searching.
   - Archive CSP (existing policy plus `img-src 'self'`); assets served with verified content types.
   - README: setup, import, offline check, backup and restore.
@@ -122,6 +122,7 @@ A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 r
   - Discovery from seeds and sitemaps, scoped by `pages`, `follow`, `skip`, `max_pages` and the new `max_depth`.
   - Resume after interruption without refetching finished pages.
   - Refresh policy per source; a 404 or an unavailable site marks status and deletes nothing.
+  - Stale status on the reader page, based on the refresh bookkeeping (moved here from A4: an unchanged re-import keeps the old `fetched_at`, so a fixed age threshold would mark local docs stale forever).
 - **Done when:** a loopback fixture site is crawled within its scope and budgets, an interrupted run resumes cleanly, and robots, spacing and page limits are shown to hold.
 
 ## Milestone B: DevDocs
