@@ -105,12 +105,30 @@ func Build(ctx context.Context, dir, outPath string) (Artifact, error) {
 	if err := ctx.Err(); err != nil {
 		return Artifact{}, err
 	}
+	// The index is built with synchronous=OFF, so flush it before it becomes visible.
+	if err := syncFile(tmp); err != nil {
+		return Artifact{}, fmt.Errorf("arcsearch: sync index: %w", err)
+	}
 	// Link never replaces an output created by another process during the build.
 	if err := os.Link(tmp, outPath); err != nil {
 		return Artifact{}, fmt.Errorf("arcsearch: publish index without replacement: %w", err)
 	}
+	// Persist the new directory entry so a crash cannot lose the published name.
+	if err := syncDir(filepath.Dir(outPath)); err != nil {
+		return Artifact{}, fmt.Errorf("arcsearch: sync output directory: %w", err)
+	}
 	return Artifact{Metadata: meta, SHA256: digest, Size: size, Skipped: skipped}, nil
 }
+
+func syncFile(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(f.Sync(), f.Close())
+}
+
+func syncDir(dir string) error { return syncFile(dir) }
 
 func writeDatabase(ctx context.Context, dir, path string, locs []archive.Location) (_ Metadata, _ []SkippedDoc, err error) {
 	// The file is temporary and checked afterwards, so skip the fsync cost.

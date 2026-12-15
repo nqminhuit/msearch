@@ -334,8 +334,8 @@ func matchExpression(text string) (string, error) {
 
 func quote(word string) string { return `"` + strings.ReplaceAll(word, `"`, `""`) + `"` }
 
-const searchColumns = `d.id, d.collection, d.source_id, d.version, d.source_document_id, d.canonical_url, d.title,
-	d.status, d.fetched_at, d.license, d.attribution, snippet(archive_fts, 3, char(1), char(2), '…', 32)`
+var searchColumns = `d.id, d.collection, d.source_id, d.version, d.source_document_id, d.canonical_url, d.title,
+	d.status, d.fetched_at, d.license, d.attribution, snippet(archive_fts, 3, char(1), char(2), '…', ` + fmt.Sprint(SnippetTokens) + `)`
 
 const searchTail = `
 	FROM archive_fts JOIN documents AS d ON d.seq = archive_fts.rowid
