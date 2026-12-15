@@ -2,6 +2,7 @@
 /config/*
 !/config/sources.example.json
 !/config/sources.json
+!/config/archive.example.json
 .env
 .env.*
 *.pem
