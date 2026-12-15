@@ -22,7 +22,7 @@ This is the working checklist for the offline knowledge archive. The full requir
 ## Where we are
 
 - [x] Brief reviewed and committed.
-- [ ] **Next: A2b and A3 (in parallel).**
+- [ ] **Next: A2b, then A4.**
 
 ## Milestone A: core archive
 
@@ -67,7 +67,7 @@ A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 r
   - Asset paths use A2a's root handling (same path safety).
 - **Done when:** importing the invented fixtures twice stores each image once, shared images are deduplicated, a missing image is reported, and a quota-exceeding asset is refused with nothing written.
 
-### [ ] A3: archive index and search
+### [x] A3: archive index and search (#37)
 
 - **Branch:** `feat/archive-index-search`
 - **Needs:** A2a. Runs in parallel with A2b.
