@@ -1,6 +1,6 @@
 {
   "name": "msearch",
-  "cwd": "/home/minh/projects/msearch",
+  "cwd": "/opt/minh/test/msearch",
   "layout": "main-vertical",
   "stop": "/m-handoff",
   "sessions": [
@@ -8,6 +8,10 @@
       "name": "msearch-conductor",
       "agent": "conductor",
       "start": "read docs/TASKS.md and plan with me"
+    },
+    {
+      "name": "A1",
+      "start": "Read docs/handoff/A1.md first (conductor brief), then docs/TASKS.md ticket A1 and the brief sections it names. Plan A1, show me the plan, then implement via stacea → chacea → review. Report STATUS lines to msearch-conductor."
     }
   ]
 }
