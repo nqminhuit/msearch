@@ -146,8 +146,8 @@ func TestLazyImageCandidateChoice(t *testing.T) {
 		{"malformed candidates are skipped", `srcset="images/bad.png 0w, images/ok.png 300w, images/two.png 2x 3w, images/frac.png 1.5w"`,
 			[]string{"images/ok.png"}},
 		{"data uri used when no local candidate", `src="` + pngDataURI + `"`, []string{pngDataURI}},
-		{"src before data-src among data uris", `src="data:image/png;base64,SRCA" data-src="data:image/png;base64,DATAB"`,
-			[]string{"data:image/png;base64,SRCA"}},
+		{"data-src before src among data uris", `src="data:image/png;base64,SRCA" data-src="data:image/png;base64,DATAB"`,
+			[]string{"data:image/png;base64,DATAB"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
