@@ -28,6 +28,8 @@ type Rules struct {
 	Content, Exclude []config.Selector
 	Title            []config.SelectorPath
 	Fallback         string
+	// Images resolves kept images after the document passes validation; nil keeps the sources as written.
+	Images ImageFunc
 }
 
 // Doc is a sanitized document. Partial is set when content was dropped, with Warnings saying what.
@@ -91,8 +93,8 @@ func build(raw []byte, rules Rules) (Doc, error) {
 		removable = func(n *html.Node) bool { return skipped(n) || removedTag(n) || boilerplate(n) }
 	}
 
-	st := &cleaner{removable: removable}
-	var rendered bytes.Buffer
+	st := &cleaner{removable: removable, resolve: rules.Images != nil}
+	var kept []*html.Node
 	for _, r := range roots {
 		if r.Type == html.ElementNode && removable(r) {
 			st.noteRemoved(r)
@@ -102,15 +104,14 @@ func build(raw []byte, rules Rules) (Doc, error) {
 			continue
 		}
 		st.clean(r)
-		if rendered.Len() > 0 {
-			rendered.WriteByte('\n')
-		}
-		if err := html.Render(&rendered, r); err != nil {
-			return Doc{}, fmt.Errorf("arcdoc: render html: %w", err)
-		}
+		kept = append(kept, r)
+	}
+	rendered, err := renderNodes(kept)
+	if err != nil {
+		return Doc{}, err
 	}
 
-	out := policy.SanitizeBytes(rendered.Bytes())
+	out := policy.SanitizeBytes(rendered)
 	text, err := PlainText(out)
 	if err != nil {
 		return Doc{}, err
@@ -124,7 +125,33 @@ func build(raw []byte, rules Rules) (Doc, error) {
 	if title == "" {
 		return Doc{}, ErrNoTitle
 	}
+	if len(st.imgs) > 0 {
+		if err := st.resolveImages(rules.Images); err != nil {
+			return Doc{}, err
+		}
+		if rendered, err = renderNodes(kept); err != nil {
+			return Doc{}, err
+		}
+		out = policy.SanitizeBytes(rendered)
+	}
 	return Doc{Title: title, HTML: out, Warnings: st.warnings, Partial: len(st.warnings) > 0}, nil
+}
+
+// renderNodes renders the roots in order, skipping roots detached since they were collected.
+func renderNodes(roots []*html.Node) ([]byte, error) {
+	var buf bytes.Buffer
+	for _, r := range roots {
+		if r.Parent == nil {
+			continue
+		}
+		if buf.Len() > 0 {
+			buf.WriteByte('\n')
+		}
+		if err := html.Render(&buf, r); err != nil {
+			return nil, fmt.Errorf("arcdoc: render html: %w", err)
+		}
+	}
+	return buf.Bytes(), nil
 }
 
 // selectContent returns the outermost visible matches in document order.

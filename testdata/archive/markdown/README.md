@@ -2,6 +2,8 @@
 
 This project is invented for tests. Read [the other page](other.md) for more.
 
+![Synthetic diagram](images/diagram.png)
+
 ## Install
 
 ```go

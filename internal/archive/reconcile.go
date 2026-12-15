@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"time"
@@ -39,6 +40,9 @@ func (s *Store) Reconcile(ctx context.Context) (ReconcileReport, error) {
 		return rep, err
 	}
 	if err := s.removeOrphanRows(ctx, &rep); err != nil {
+		return rep, err
+	}
+	if err := s.removeStagedAssets(); err != nil {
 		return rep, err
 	}
 	return rep, s.recomputeUsage()
@@ -152,6 +156,24 @@ func (s *Store) removeOrphanRows(ctx context.Context, rep *ReconcileReport) erro
 			return fmt.Errorf("archive: delete state row: %w", err)
 		}
 		rep.Removed++
+	}
+	return nil
+}
+
+// removeStagedAssets deletes staging files left by an interrupted asset write.
+func (s *Store) removeStagedAssets() error {
+	root := filepath.Join(s.dir, assetsDir)
+	err := filepath.WalkDir(root, func(p string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if e.Type().IsRegular() && isStagedAsset(e.Name()) {
+			return os.Remove(p)
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("archive: remove staged assets: %w", err)
 	}
 	return nil
 }

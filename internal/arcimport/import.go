@@ -42,12 +42,16 @@ type run struct {
 	rules  arcdoc.Rules
 	rep    archive.RunReport
 	stop   bool
+
+	assets       map[string]assetOutcome
+	failedAssets map[string]struct{}
 }
 
 // Run imports the files under path (the source root when empty) and returns the report.
 // It does not record the report. The error is for setup failures only; the report then has Status failed.
 func Run(ctx context.Context, store *archive.Store, src config.ArchiveSource, path string, limits config.ArchiveLimits, now func() time.Time) (archive.RunReport, error) {
-	r := &run{ctx: ctx, store: store, src: src, limits: limits, start: now()}
+	r := &run{ctx: ctx, store: store, src: src, limits: limits, start: now(),
+		assets: map[string]assetOutcome{}, failedAssets: map[string]struct{}{}}
 	r.rep = archive.RunReport{SourceID: src.ID, Collection: src.Collection, StartedAt: r.start}
 	fail := func(err error) (archive.RunReport, error) {
 		r.rep.Status, r.rep.Error, r.rep.FinishedAt = archive.RunFailed, err.Error(), now()
@@ -162,6 +166,7 @@ func (r *run) file(rel string) error {
 	base := path.Base(rel)
 	rules := r.rules
 	rules.Fallback = strings.TrimSuffix(base, path.Ext(base))
+	rules.Images = r.imageFunc(rel)
 	convert := arcdoc.FromHTML
 	if r.src.Type == config.ArchiveTypeLocalMarkdown {
 		convert = arcdoc.FromMarkdown
@@ -177,6 +182,10 @@ func (r *run) file(rel string) error {
 	case errors.Is(err, arcdoc.ErrNoTitle):
 		r.failed(rel, ReasonNoTitle)
 		return nil
+	case errors.Is(err, archive.ErrQuotaExceeded), errors.Is(err, archive.ErrLowDiskSpace):
+		return r.halt(archive.RunStopped, err.Error())
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return r.halt(archive.RunInterrupted, interruptedMsg)
 	case err != nil:
 		r.failed(rel, ReasonRead)
 		return nil
