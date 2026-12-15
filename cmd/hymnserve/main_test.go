@@ -12,11 +12,15 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"msearch/internal/index"
+	"msearch/internal/sources"
+	"msearch/internal/state"
 	"msearch/internal/web"
 )
 
@@ -207,5 +211,134 @@ func TestGracefulShutdownDrainsActiveRequest(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("server did not stop")
+	}
+}
+
+// syncBuffer collects log output written by the server goroutine.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// hymnIndexFile builds a valid hymn snapshot from the synthetic fixtures.
+func hymnIndexFile(t *testing.T) string {
+	t.Helper()
+	ctx := t.Context()
+	cfg, err := sources.LoadConfig(filepath.Join("..", "..", "config", "sources.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := cfg.Sources[0]
+	hymns, err := sources.LoadFixtures(ctx, src, filepath.Join("..", "..", "testdata", "sources", "synthetic"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	statePath, indexPath := filepath.Join(dir, "state.sqlite"), filepath.Join(dir, "search.sqlite")
+	store, err := state.Open(ctx, statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSource(ctx, state.Source{ID: src.ID, Origin: src.Origin, Enabled: true, ConfigHash: "hymnserve-test"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hymns {
+		if err := store.UpsertHymn(ctx, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := index.Build(ctx, statePath, indexPath); err != nil {
+		t.Fatal(err)
+	}
+	return indexPath
+}
+
+// startServer runs hymnserve on a loopback port and returns its address and log once it is serving.
+func startServer(t *testing.T, args ...string) (string, *syncBuffer) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	logs := &syncBuffer{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, append([]string{"-listen", "127.0.0.1:0"}, args...), io.Discard, logger) }()
+	addr := regexp.MustCompile(`address=(\S+)`)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if m := addr.FindStringSubmatch(logs.String()); m != nil {
+			t.Cleanup(func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Errorf("run: %v", err)
+				}
+			})
+			return m[1], logs
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			t.Fatalf("server did not start; run returned %v; log: %s", <-done, logs)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func probe(t *testing.T, addr, target string) *http.Response {
+	t.Helper()
+	client := &http.Client{Transport: &http.Transport{}, Timeout: 5 * time.Second}
+	t.Cleanup(client.CloseIdleConnections)
+	resp, err := client.Get("http://" + addr + target)
+	if err != nil {
+		t.Fatalf("GET %s: %v", target, err)
+	}
+	t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestArchiveIndexRequiresArchiveDir(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	err := run(t.Context(), []string{"-archive-index", "x.sqlite"}, io.Discard, logger)
+	if err == nil || !strings.Contains(err.Error(), "-archive-dir") {
+		t.Fatalf("run error = %v, want one naming -archive-dir", err)
+	}
+}
+
+func TestArchiveDirWithoutIndexServesUnavailable(t *testing.T) {
+	archiveDir := t.TempDir()
+	addr, logs := startServer(t, "-index", hymnIndexFile(t), "-archive-dir", archiveDir)
+	if resp := probe(t, addr, "/archive/"); resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("/archive/ = %d, want 503", resp.StatusCode)
+	}
+	if resp := probe(t, addr, "/readyz"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("/readyz = %d, want 200", resp.StatusCode)
+	}
+	if n := strings.Count(logs.String(), archiveWarning); n != 1 {
+		t.Errorf("archive warnings = %d, want 1; log: %s", n, logs)
+	}
+	if strings.Contains(logs.String(), archiveDir) || !strings.Contains(logs.String(), "archive_ready=false") {
+		t.Errorf("unexpected archive log: %s", logs)
+	}
+}
+
+func TestArchiveDisabledByDefault(t *testing.T) {
+	addr, logs := startServer(t, "-index", hymnIndexFile(t))
+	if resp := probe(t, addr, "/archive/"); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("/archive/ = %d, want 404", resp.StatusCode)
+	}
+	if strings.Contains(logs.String(), "archive_ready") {
+		t.Errorf("archive_ready logged while archive is disabled: %s", logs)
 	}
 }

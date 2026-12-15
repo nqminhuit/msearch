@@ -1,6 +1,7 @@
 package arcsearch
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -386,5 +387,54 @@ func TestFacetsCountsDocuments(t *testing.T) {
 	}
 	if got := idx.Facets(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Facets = %+v, want %+v", got, want)
+	}
+}
+
+func TestExistingReportsIndexedDocuments(t *testing.T) {
+	const total = 1201
+	present := map[int]bool{0: true, 499: true, 500: true, 1000: true, 1200: true}
+	ids := make([]string, total)
+	var docs []testDoc
+	for i := range total {
+		key := fmt.Sprintf("k%04d.html", i)
+		ids[i] = archive.DocumentID(config.CollectionDocs, testSourceID, testVersion, key)
+		if present[i] {
+			docs = append(docs, tdoc(key, "Doc "+key, testBody))
+		}
+	}
+	idx := indexArchive(t, docs...)
+	found, err := idx.Existing(t.Context(), ids)
+	if err != nil {
+		t.Fatalf("Existing: %v", err)
+	}
+	for i, id := range ids {
+		if found[id] != present[i] {
+			t.Errorf("id %d present = %v, want %v", i, found[id], present[i])
+		}
+	}
+	if len(found) != len(present) {
+		t.Errorf("found %d ids, want %d", len(found), len(present))
+	}
+}
+
+func TestExistingIgnoresMalformedAndDuplicateIDs(t *testing.T) {
+	idx := indexArchive(t, tdoc("only", "Only", testBody))
+	id := archive.DocumentID(config.CollectionDocs, testSourceID, testVersion, "only")
+	missing := archive.DocumentID(config.CollectionDocs, testSourceID, testVersion, "missing")
+	found, err := idx.Existing(t.Context(), []string{"", "../x", strings.ToUpper(id), id, id, missing, "x"})
+	if err != nil {
+		t.Fatalf("Existing: %v", err)
+	}
+	if !reflect.DeepEqual(found, map[string]bool{id: true}) {
+		t.Fatalf("Existing = %v, want only %s", found, id)
+	}
+}
+
+func TestExistingCanceledContextReturnsError(t *testing.T) {
+	idx := indexArchive(t, tdoc("only", "Only", testBody))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := idx.Existing(ctx, []string{archive.DocumentID(config.CollectionDocs, testSourceID, testVersion, "only")}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Existing error = %v, want context.Canceled", err)
 	}
 }
