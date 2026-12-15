@@ -182,6 +182,10 @@ func (s *Store) WriteDocument(ctx context.Context, meta Metadata, content []byte
 	}
 
 	if err := s.writeFiles(dir, contentPath, metaPath, content, metaBytes); err != nil {
+		// Files may be partly replaced, so the tracked usage is stale.
+		if rerr := s.recomputeUsage(); rerr != nil {
+			return WriteResult{}, errors.Join(err, rerr)
+		}
 		return WriteResult{}, err
 	}
 	s.usage += newBytes - oldBytes
