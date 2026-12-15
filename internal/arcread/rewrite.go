@@ -180,9 +180,12 @@ func classifyRemote(u *url.URL, canonical string) link {
 
 func classifyLocal(u *url.URL, doc Doc) link {
 	p := u.Path
-	dirLike := p == "" || strings.HasSuffix(p, "/")
+	dirLike := strings.HasSuffix(p, "/")
 	var key string
-	if strings.HasPrefix(p, "/") {
+	if p == "" {
+		// A query-only link refers to the current document.
+		key = path.Clean(doc.SourceDocumentID)
+	} else if strings.HasPrefix(p, "/") {
 		key = path.Clean(strings.TrimPrefix(p, "/"))
 	} else {
 		key = path.Clean(path.Join(path.Dir(doc.SourceDocumentID), p))
