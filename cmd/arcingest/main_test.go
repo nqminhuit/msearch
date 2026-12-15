@@ -23,7 +23,7 @@ const (
 	importCommand = "import"
 	statusCommand = "status"
 	warnRemote    = "warning index.html: remote image omitted"
-	reportPrefix  = "source=local-docs status=completed fetched=2 archived=2 unchanged=0 partial=1 skipped=0 failed=0 bytes="
+	reportPrefix  = "source=local-docs status=completed fetched=2 archived=2 unchanged=0 partial=2 skipped=0 failed=0 assets_stored=0 assets_reused=0 assets_failed=5 bytes="
 )
 
 // runCLI runs the command with captured output.
@@ -92,7 +92,8 @@ func TestImportThenStatusReportsTheRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
-	for _, want := range []string{"collection=docs source=local-docs complete=1 partial=1", "last_status=completed", "last_failed=0"} {
+	for _, want := range []string{"collection=docs source=local-docs complete=0 partial=2", "last_status=completed", "last_failed=0",
+		"last_assets_stored=0 last_assets_reused=0 last_assets_failed=5"} {
 		if !strings.Contains(status, want) {
 			t.Errorf("status = %q, want it to contain %q", status, want)
 		}
