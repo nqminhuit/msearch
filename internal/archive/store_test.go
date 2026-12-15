@@ -484,3 +484,44 @@ func TestStoreWritesOnlyArchiveFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// diskUsage sums the regular files under archives/ and assets/.
+func diskUsage(t *testing.T, dir string) int64 {
+	t.Helper()
+	var total int64
+	for _, sub := range []string{archivesDir, assetsDir} {
+		err := filepath.WalkDir(filepath.Join(dir, sub), func(_ string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if e.Type().IsRegular() {
+				info, err := e.Info()
+				if err != nil {
+					return err
+				}
+				total += info.Size()
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return total
+}
+
+func TestUsageMatchesDiskAfterFailedWrite(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestStore(t, dir, testLimits())
+	meta := testMeta("Synthetic title")
+	if _, err := s.WriteDocument(t.Context(), meta, []byte(contentV1)); err != nil {
+		t.Fatal(err)
+	}
+	s.afterContentRename = func() error { return errCrash }
+	if _, err := s.WriteDocument(t.Context(), meta, []byte(contentV2+" plus extra bytes")); !errors.Is(err, errCrash) {
+		t.Fatalf("WriteDocument error = %v, want %v", err, errCrash)
+	}
+	if got, want := s.Usage(), diskUsage(t, dir); got != want {
+		t.Fatalf("Usage = %d, want %d bytes on disk", got, want)
+	}
+}

@@ -180,3 +180,50 @@ func TestReconcileCountsOneFileDocumentAsInconsistent(t *testing.T) {
 		})
 	}
 }
+
+func TestCrashBeforeContentRenameRollsBack(t *testing.T) {
+	dir := t.TempDir()
+	s := openTestStore(t, dir, testLimits())
+	meta := testMeta("Synthetic title")
+	if _, err := s.WriteDocument(t.Context(), meta, []byte(contentV1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Staged v2 files as a crash before the content rename leaves them: valid metadata whose hash is not the installed content.
+	next := meta
+	next.Title = "Unpublished synthetic title"
+	next.FormatVersion = formatVersion
+	next.ContentHash = hashContent([]byte(contentV2))
+	next.ArchivePath = relPath(meta.Collection, meta.SourceID, meta.ID)
+	nextBytes, err := next.encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docFile(dir, meta, stagedContent), []byte(contentV2), fileMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(docFile(dir, meta, stagedMetadata), nextBytes, fileMode); err != nil {
+		t.Fatal(err)
+	}
+
+	s = openTestStore(t, dir, testLimits())
+	rep, err := s.Reconcile(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.RolledBack != 2 || rep.RolledForward != 0 || rep.Inconsistent != 0 {
+		t.Fatalf("Reconcile report = %+v, want RolledBack 2 and nothing rolled forward", rep)
+	}
+	got, content, err := ReadDocument(dir, meta.Collection, meta.SourceID, meta.ID)
+	if err != nil || string(content) != contentV1 || got.Title != meta.Title {
+		t.Fatalf("after rollback: title %q, content %q, err %v; want v1", got.Title, content, err)
+	}
+	for _, name := range []string{stagedContent, stagedMetadata} {
+		if _, err := os.Stat(docFile(dir, meta, name)); !os.IsNotExist(err) {
+			t.Fatalf("staged file %s left behind: %v", name, err)
+		}
+	}
+}
