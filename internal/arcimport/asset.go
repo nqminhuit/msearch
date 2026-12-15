@@ -10,8 +10,11 @@ import (
 	"io/fs"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"msearch/internal/arcdoc"
 	"msearch/internal/archive"
@@ -64,7 +67,25 @@ func finish(o assetOutcome, label string) (string, string, error) {
 	if o.reason == "" {
 		return o.url, "", nil
 	}
-	return "", fmt.Sprintf("image %s: %s", strings.ReplaceAll(o.reason, "_", " "), label), nil
+	return "", fmt.Sprintf("image %s: %s", strings.ReplaceAll(o.reason, "_", " "), safeLabel(label)), nil
+}
+
+// maxLabelBytes caps an image warning label, which comes from untrusted document text.
+const maxLabelBytes = 200
+
+// safeLabel quotes labels with non-printable runes and caps the length on a rune boundary.
+func safeLabel(label string) string {
+	if strings.ContainsFunc(label, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		label = strconv.Quote(label)
+	}
+	if len(label) <= maxLabelBytes {
+		return label
+	}
+	cut := maxLabelBytes
+	for cut > 0 && !utf8.RuneStart(label[cut]) {
+		cut--
+	}
+	return label[:cut] + "…"
 }
 
 // record caches o under cacheKey (skipped when empty), counts a failure once per distinct

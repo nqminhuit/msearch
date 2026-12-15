@@ -59,7 +59,7 @@ func (c *cleaner) cleanImg(n *html.Node) bool {
 }
 
 // keepResolvable picks the image source for the resolver: a local data-src, src or srcset
-// candidate first, then a data: URI. Remote-only images warn; images with no source vanish silently.
+// candidate first, then a data: URI. Images with an unarchived remote source warn; images with no source vanish silently.
 func (c *cleaner) keepResolvable(n *html.Node, src, dataSrc, srcset, dataSrcset string) bool {
 	var remote bool
 	var dataURI string
@@ -84,11 +84,12 @@ func (c *cleaner) keepResolvable(n *html.Node, src, dataSrc, srcset, dataSrcset 
 			return c.queueImg(n, best)
 		}
 	}
-	switch {
-	case dataURI != "":
-		return c.queueImg(n, dataURI)
-	case remote:
+	// A remote source was seen but not archived: the document is partial even if a data: placeholder stays.
+	if remote {
 		c.warn(warnRemoteImg)
+	}
+	if dataURI != "" {
+		return c.queueImg(n, dataURI)
 	}
 	return false
 }
