@@ -11,26 +11,37 @@
 - Flow: plan → minh approves here → stacea → chacea → two review rounds → `make fmt-check vet test test-race build`. Merge only with minh's OK in this pane. Clean up your worktree and branch after merge.
 - gh: `GH_CONFIG_DIR=~/.config/gh-personal gh ...`. Worktree under `~/worktrees/msearch/`. Leave this file uncommitted; record what A4 needs here.
 
-## State (2026-12-15)
+## Task
 
-- Plan approved by minh (`~/worktrees/msearch/A2b-plan.md`); `data:` images become assets (minh).
-- PR #38 on `feat/archive-assets`, rebased onto master fc9b0ac (after A3/#37), head 71fc321, marked ready after review round 3. CI green; `make fmt-check vet test test-race build` passes locally on 71fc321.
-- Commits: fe2a943 production (stacea); d2cbc2b tests, f0306df and 38fba6f review-round test fixes (chacea); e048975 round-3 fixes (remote image behind a `data:` placeholder now warns and marks partial; image warning labels quoted when non-printable and capped at 200 bytes) and 71fc321 their tests.
-- Reviews: rounds 1–3 done (3 is the last under CLAUDE.md). Mutations of the outside-root, hidden, symlink, quota-stop, resolve-after-validation, Status v2 gating, reconcile, usage, srcset and data pre-decode checks are each caught by a test; round-3 tests were red-checked against 38fba6f.
-- Waiting for minh's merge OK in this pane. After merge: remove worktree `~/worktrees/msearch/msearch-a2b-assets` and branch `feat/archive-assets`.
+A2b, local image assets (`docs/TASKS.md`). Done: merged as [#38](https://github.com/nqminhuit/msearch/pull/38), ticked in TASKS.md by the conductor (uncommitted). Plan: `~/worktrees/msearch/A2b-plan.md` (approved by minh; `data:` images become assets).
 
-## Known limits
+## Done
 
-- No asset GC: a changed image leaves the old asset orphaned (counted in usage).
-- If a document has several images and the quota is hit on a later one, the earlier ones stay as orphans; the document is not written and the run stops.
-- An asset path checked by Lstat could be swapped for a FIFO before the open (same window as A2a's document reads); needs write access to the import root.
-- Existing assets are trusted by name and size only (not re-hashed).
+- PR #38 merged into `master` as 96b2a3e with minh's OK in this pane. CI green; `make fmt-check vet test test-race build` passed on head 71fc321 after rebasing onto A3's merge (fc9b0ac).
+- Commits: fe2a943 production; d2cbc2b tests; f0306df, 38fba6f review test fixes; e048975 round-3 fixes (a remote image behind a `data:` placeholder now warns and marks partial; image warning labels are quoted when non-printable and capped at 200 bytes); 71fc321 their tests.
+- Three review rounds done. Mutations of the key checks (outside root, hidden, symlink, quota stop, resolve after validation, Status v2 gating, reconcile, usage, srcset, `data:` pre-decode bound) each fail a test.
+- Cleanup: worktree `~/worktrees/msearch/msearch-a2b-assets` and local branch removed; remote branch deleted on merge.
 
-## API for A4 (reader)
+## Gaps
 
-- Stored documents reference images only as `src="/archive/asset/<sha256>"` (`archive.AssetURLPrefix`), lowercase hex SHA-256. Remote images are dropped (A5); failed images are dropped with a document warning and the document is `partial`.
-- Serve `/archive/asset/<sha>` with `archive.AssetFile(dir, sha) (path, contentType, error)`: validates `^[0-9a-f]{64}$`, returns `ErrNotFound` (wrapped) for invalid or missing, Lstat-checks a regular file, takes no lock. Types: `image/png`, `image/jpeg`, `image/gif`, `image/webp` (sniffed at write time). Serve with that content type and `X-Content-Type-Options: nosniff`; re-sniffing on serve is optional.
-- Layout: `assets/<sha[:2]>/<sha>.<png|jpg|gif|webp>`; staged `.<sha>.<ext>.new` files are removed by `Reconcile`.
-- Writers: `Store.PutAsset(ctx, data) (AssetResult, error)`; errors `ErrAssetTooLarge`, `ErrUnsupportedAsset`, plus `ErrQuotaExceeded`/`ErrLowDiskSpace`.
-- `arcdoc.Rules.Images` (an `ImageFunc`) is nil-safe: nil keeps A2a behaviour; `arcdoc.PlainText` ignores images.
-- State DB schema v3 (migration 0003): `import_runs` gains `assets_stored`, `assets_reused`, `asset_bytes_stored`, `assets_failed`. `archive.Status` reads v2 DBs with these as zero.
+- None. Working tree has only conductor-owned uncommitted edits (`docs/TASKS.md`, this file).
+
+## Context for continuing (API for A4)
+
+- Stored documents reference images only as `src="/archive/asset/<sha256>"` (`archive.AssetURLPrefix`, lowercase hex). Remote images are dropped (A5). A failed image is dropped with a warning like `image missing: images/x.png` and the document is `partial`.
+- Serve `/archive/asset/<sha>` via `archive.AssetFile(dir, sha) (path, contentType, error)`: validates `^[0-9a-f]{64}$`, wraps `ErrNotFound` for invalid or missing, requires a regular file (Lstat), takes no lock. Types: `image/png`, `image/jpeg`, `image/gif`, `image/webp`, sniffed at write time. Serve with that type and `X-Content-Type-Options: nosniff`.
+- Layout `assets/<sha[:2]>/<sha>.<png|jpg|gif|webp>`; `Reconcile` removes staged `.<sha>.<ext>.new` files.
+- Writers: `Store.PutAsset(ctx, data) (AssetResult, error)`; errors `ErrAssetTooLarge`, `ErrUnsupportedAsset`, `ErrQuotaExceeded`, `ErrLowDiskSpace`. Importer resolution is in `internal/arcimport/asset.go`; image candidate choice (`data-src`, `src`, best `srcset`, then `data:`) in `internal/arcdoc/images.go`.
+- `arcdoc.Rules.Images` nil keeps A2a behaviour; `arcdoc.PlainText` ignores images.
+- State DB schema v3 (migration 0003): `import_runs` gains `assets_stored`, `assets_reused`, `asset_bytes_stored`, `assets_failed`; `archive.Status` reads v2 DBs with them as zero. `arcingest` prints them.
+
+## Next steps
+
+1. Start A4 (`feat/archive-reader` off `origin/master`) from `docs/TASKS.md` A4; read this section and A3's search API in `docs/handoff/A3.md`.
+2. For the asset route, use `archive.AssetFile` and add `img-src 'self'` to the archive CSP only.
+
+## Watch out
+
+- Known limits: no asset GC (a changed image orphans the old asset); a quota hit on a later image of a document leaves its earlier images orphaned; assets are trusted by name and size, not re-hashed; a file swapped for a FIFO between Lstat and open could hang an import (same window as A2a, needs write access to the import root).
+- An authored `src="/archive/asset/..."` in a source page is resolved as a root path, so it ends up `missing`, never passed through.
+- Merging needs minh's OK in the worker pane.

@@ -22,7 +22,7 @@ This is the working checklist for the offline knowledge archive. The full requir
 ## Where we are
 
 - [x] Brief reviewed and committed.
-- [ ] **Next: A2b, then A4.**
+- [ ] **Next: A4.**
 
 ## Milestone A: core archive
 
@@ -56,7 +56,7 @@ A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 r
   - Rerunning an import changes nothing if the input is unchanged. An ingestion report is printed and stored (migration `0002`).
 - **Done when:** importing the invented HTML and Markdown fixtures twice gives the same archive, with code blocks, tables, headings and attribution intact, and the malicious-HTML fixtures come out clean.
 
-### [ ] A2b: local image assets
+### [x] A2b: local image assets (#38)
 
 - **Branch:** `feat/archive-assets`
 - **Needs:** A2a. Runs in parallel with A3.
