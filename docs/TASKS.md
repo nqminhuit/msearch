@@ -22,7 +22,7 @@ This is the working checklist for the offline knowledge archive. The full requir
 ## Where we are
 
 - [x] Brief reviewed and committed.
-- [ ] **Next: A4.**
+- [ ] **Next: You: load the first real sources** (then A5; DevDocs data any time for B1).
 
 ## Milestone A: core archive
 
@@ -79,7 +79,7 @@ A2 was split into A2a and A2b (minh, 2026-12-15). After A2a merges, A2b and A3 r
   - A measurement of rebuild time and snapshot size for a fixture workload, reported in the PR.
 - **Done when:** deleting `archive.sqlite` and `archive-state.sqlite` and rerunning `arcindex` gives the same search results, and every punctuation query finds its fixture document.
 
-### [ ] A4: reader and web integration
+### [x] A4: reader and web integration (#39)
 
 - **Branch:** `feat/archive-reader`
 - **Needs:** A2b and A3.

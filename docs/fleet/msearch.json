@@ -8,10 +8,6 @@
       "name": "msearch-conductor",
       "agent": "conductor",
       "start": "read docs/TASKS.md and plan with me"
-    },
-    {
-      "name": "A4",
-      "start": "Read docs/handoff/A4.md first (conductor brief), then the handoff notes it names and docs/TASKS.md ticket A4 with the brief sections it names. Check the size, plan A4, show me the plan, then implement via stacea → chacea → review. Report STATUS lines to msearch-conductor."
     }
   ]
 }
