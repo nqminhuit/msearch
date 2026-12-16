@@ -15,7 +15,7 @@ export GOPROXY=off GOTOOLCHAIN=local
 make fmt-check vet test test-race build
 ```
 
-`make build` writes `bin/hymncrawl`, `bin/hymnindex`, `bin/hymnserve`, and `bin/arcingest`.
+`make build` writes `bin/hymncrawl`, `bin/hymnindex`, `bin/hymnserve`, `bin/arcingest`, and `bin/arcindex`.
 
 ## Run the demo
 
@@ -228,6 +228,46 @@ GOPROXY=off GOTOOLCHAIN=local CGO_ENABLED=1 go test -tags sqlite_fts5 ./internal
 `arcingest import -config config/archive.example.json -dir "$archive" -source ID [-path DIR]` imports a local_html or local_markdown source into an existing archive directory and records the run. It prints one `source=... status=... archived=N unchanged=N ...` line, lists up to 20 issues on stderr, and exits 1 if the run did not complete or any file failed. Only one writer may use an archive directory at a time.
 
 `arcingest status -dir "$archive"` is read-only: it prints per-source document counts and the last run and last success.
+
+## Offline archive
+
+The archive stores local documentation (HTML or Markdown, with its local images) as sanitized files, indexes it for search, and serves it from `hymnserve` under `/archive/`. Reading and searching never fetch anything from the network.
+
+Setup: copy `config/archive.example.json` outside the repository, edit its sources (`root` is a local folder of documents, `version` is yours to choose), and create the archive directory, for example `archive=~/msearch-archive && mkdir -p "$archive"`.
+
+Import: run `arcingest import -config "$cfg" -dir "$archive" -source ID` for each source, then `arcingest status -dir "$archive"` to see the counts. Rerunning an import changes nothing for unchanged files.
+
+Index: `arcindex -dir "$archive"` writes `$archive/archive.sqlite` and never overwrites an existing file. To rebuild, write a new file with `arcindex -dir "$archive" -out "$archive/archive-new.sqlite"`, stop the server, `mv "$archive/archive-new.sqlite" "$archive/archive.sqlite"`, and start it again. The snapshot is mode 0600, so build it as the user that runs `hymnserve`.
+
+Serve: `hymnserve -index "$data/search.sqlite" -archive-dir "$archive"`, with the hymn index from Live crawl above (add `-archive-index PATH` for an archive index elsewhere; it needs `-archive-dir`). Without these flags `/archive/` is a 404 and nothing else changes.
+
+- `GET /archive/` searches with `q` plus the optional exact filters `collection`, `source` and `version` (and `page`, 1–50). Queries are limited to 500 characters and 32 words; 20 results per page.
+- `GET /archive/doc/<id>` reads one document with its metadata (source, version, archived date, license, attribution) and a notice when the copy is partial. Links to archived documents of the same collection, source and version become local, links to the web are marked as external, and links to anything else are shown as unarchived.
+- `GET /archive/asset/<sha256>` serves an archived image with a verified content type.
+- With a missing or invalid `archive.sqlite`, or a missing archive directory, the server still starts and logs one warning; every `/archive/` route returns 503 until you fix the index and restart. `/readyz` and `/about` report the hymn index only.
+- Archive pages use a stricter-than-usual policy: no scripts, and images and styles only from the same origin. At most two archive searches or reads run at a time; overload returns 503 with `Retry-After`.
+
+Container: mount the archive directory as a second volume and pass the flag, for example `-v msearch-archive:/archive` and `-archive-dir /archive` after the default arguments.
+
+Offline check with the invented fixtures (needs `make build`):
+
+```sh
+demo=$(mktemp -d ~/msearch-archive-demo.XXXXXX) && mkdir "$demo/archive"
+jq --arg root "$PWD/testdata/archive/reader" '.sources = [.sources[0] | .root = $root | .version = "v1"]' config/archive.example.json > "$demo/archive.json"
+./bin/arcingest import -config "$demo/archive.json" -dir "$demo/archive" -source local-example-docs &&
+./bin/arcindex -dir "$demo/archive"
+./bin/hymnserve -index "$demo/none.sqlite" -archive-dir "$demo/archive"
+```
+
+In a second terminal:
+
+```sh
+curl --noproxy '*' 'http://127.0.0.1:8080/archive/?q=harborlight'
+```
+
+The search result links to a reader page; fetch it with `curl --noproxy '*'`, and fetch the `/archive/asset/...` image link from it. Every page loads only its own stylesheet and archived images. For a stricter check, run the server and `curl` inside `unshare -rn`, which has no network.
+
+Backup and restore: copy `archives/`, `assets/` and the archive config to a separate physical device while no `arcingest` is running. `archive-state.sqlite` is optional (losing it only means sources are checked again). `archive.sqlite` is not backed up; rebuild it with `arcindex` after a restore.
 
 ## Container
 

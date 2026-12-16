@@ -43,3 +43,55 @@ input, button {
 .snippet mark {
   padding: 0 .1em;
 }
+.badge {
+  border: 1px solid;
+  border-radius: .25rem;
+  font-size: .7em;
+  font-weight: normal;
+  padding: 0 .35rem;
+  white-space: nowrap;
+}
+.archive-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: .15rem 1rem;
+  font-size: .9em;
+}
+.archive-meta dt {
+  font-weight: 600;
+}
+.archive-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.archive-doc {
+  overflow-wrap: anywhere;
+}
+.archive-doc img {
+  max-width: 100%;
+  height: auto;
+}
+.archive-doc pre, .archive-doc code {
+  font-family: ui-monospace, monospace;
+}
+.archive-doc pre {
+  overflow-x: auto;
+  padding: .5rem;
+  border: 1px solid;
+}
+.archive-doc table {
+  display: block;
+  overflow-x: auto;
+  border-collapse: collapse;
+}
+.archive-doc th, .archive-doc td {
+  border: 1px solid;
+  padding: .25rem .5rem;
+}
+.arc-external::after {
+  content: " ↗";
+}
+.arc-unarchived {
+  text-decoration: underline dotted;
+  cursor: help;
+}

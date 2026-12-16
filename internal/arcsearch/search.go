@@ -35,8 +35,9 @@ var (
 )
 
 const (
-	readerDriver = "msearch-archive-snapshot"
-	readerRoot   = "/archive/doc/"
+	readerDriver  = "msearch-archive-snapshot"
+	readerRoot    = "/archive/doc/"
+	existingChunk = 500
 
 	snippetStart = '\x01'
 	snippetEnd   = '\x02'
@@ -265,6 +266,47 @@ func (i *Index) Document(ctx context.Context, id string) (DocRef, error) {
 		return DocRef{}, searchFailed(ctx, err)
 	}
 	return d, nil
+}
+
+// Existing reports which of ids are indexed documents; malformed ids are absent. It
+// is one bounded lookup per chunk, so the reader can resolve links without a query per link.
+func (i *Index) Existing(ctx context.Context, ids []string) (map[string]bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	found := make(map[string]bool)
+	var valid []string
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if docIDPattern.MatchString(id) && !seen[id] {
+			seen[id] = true
+			valid = append(valid, id)
+		}
+	}
+	for len(valid) > 0 {
+		n := min(len(valid), existingChunk)
+		chunk := valid[:n]
+		valid = valid[n:]
+		rows, err := i.db.QueryContext(ctx, `SELECT id FROM documents WHERE id IN (`+
+			strings.TrimSuffix(strings.Repeat("?,", len(chunk)), ",")+`)`, stringsToAny(chunk)...)
+		if err != nil {
+			return nil, searchFailed(ctx, err)
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return nil, searchFailed(ctx, err)
+			}
+			found[id] = true
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, searchFailed(ctx, err)
+		}
+	}
+	return found, nil
 }
 
 // Search finds ranked results using the caller's context. It never passes user
