@@ -25,6 +25,9 @@ const (
 	mthienOrigin          = "https://www.mthien.com"
 	mthienSitemapURL      = "https://www.mthien.com/sitemap.xml"
 	mthienPDFURL          = "https://www.mthien.com/music_sheets/church/pdf/Yesu_Yesu.pdf"
+	thanhnhachnID         = "thanhnhachn"
+	thanhnhachnOrigin     = "https://thanhnhactgphanoi.org"
+	thanhnhachnSitemapURL = "https://thanhnhactgphanoi.org/sitemap.xml"
 )
 
 func TestRealSourcesConfig(t *testing.T) {
@@ -32,30 +35,53 @@ func TestRealSourcesConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Sources) != 5 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID || cfg.Sources[2].ID != thanhcavietID || cfg.Sources[3].ID != thanhcaID || cfg.Sources[4].ID != mthienID {
-		t.Fatalf("sources = %+v, want [%s, %s, %s, %s, %s]", cfg.Sources, truongcaID, dieucaID, thanhcavietID, thanhcaID, mthienID)
+	if len(cfg.Sources) != 6 || cfg.Sources[0].ID != truongcaID || cfg.Sources[1].ID != dieucaID || cfg.Sources[2].ID != thanhcavietID || cfg.Sources[3].ID != thanhcaID || cfg.Sources[4].ID != mthienID || cfg.Sources[5].ID != thanhnhachnID {
+		t.Fatalf("sources = %+v, want [%s, %s, %s, %s, %s, %s]", cfg.Sources, truongcaID, dieucaID, thanhcavietID, thanhcaID, mthienID, thanhnhachnID)
 	}
-	tc, dc, th, tv, mt := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2], cfg.Sources[3], cfg.Sources[4]
-	for _, src := range []config.Source{tc, dc, th, tv, mt} {
+	tc, dc, th, tv, mt, tn := cfg.Sources[0], cfg.Sources[1], cfg.Sources[2], cfg.Sources[3], cfg.Sources[4], cfg.Sources[5]
+	for _, src := range []config.Source{tc, dc, th, tv, mt, tn} {
 		if src.LyricMode != config.LyricModeText || src.UserAgent != realUserAgent {
 			t.Fatalf("source %s: lyric mode %q, user agent %q", src.ID, src.LyricMode, src.UserAgent)
 		}
 	}
-	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin || tv.Origin != thanhcaOrigin || mt.Origin != mthienOrigin {
-		t.Fatalf("origins = %q, %q, %q, %q, %q", tc.Origin, dc.Origin, th.Origin, tv.Origin, mt.Origin)
+	if tc.Origin != truongcaOrigin || dc.Origin != dieucaOrigin || th.Origin != thanhcavietOrigin || tv.Origin != thanhcaOrigin || mt.Origin != mthienOrigin || tn.Origin != thanhnhachnOrigin {
+		t.Fatalf("origins = %q, %q, %q, %q, %q, %q", tc.Origin, dc.Origin, th.Origin, tv.Origin, mt.Origin, tn.Origin)
 	}
 	if len(tv.SitemapURLs) != 1 || tv.SitemapURLs[0] != thanhcaSitemapURL || !tv.JSONLD {
 		t.Fatalf("thanhcaidvn sitemap_urls = %v, json_ld = %v", tv.SitemapURLs, tv.JSONLD)
 	}
-	for _, src := range []config.Source{tc, dc, th, tv, mt} {
+	for _, src := range []config.Source{tc, dc, th, tv, mt, tn} {
 		if src.MaxPages != 0 {
 			t.Fatalf("source %s: max_pages %d; want no cap", src.ID, src.MaxPages)
 		}
 	}
-	for _, src := range []config.Source{tc, dc, tv, mt} {
+	for _, src := range []config.Source{tc, dc, tv, mt, tn} {
 		if src.Skip != nil {
 			t.Fatalf("source %s: skip %v; want none", src.ID, src.Skip)
 		}
+	}
+	for _, src := range []config.Source{tc, dc, th, tv, mt} {
+		if src.StreamedSegments {
+			t.Fatalf("source %s: streamed_segments = true; want false", src.ID)
+		}
+	}
+	if !tn.StreamedSegments || tn.JSONLD {
+		t.Fatalf("thanhnhachn streamed_segments = %v, json_ld = %v; want true and false", tn.StreamedSegments, tn.JSONLD)
+	}
+	if len(tn.SitemapURLs) != 1 || tn.SitemapURLs[0] != thanhnhachnSitemapURL || tn.Sitemaps != "" {
+		t.Fatalf("thanhnhachn sitemap_urls = %v, sitemaps = %q", tn.SitemapURLs, tn.Sitemaps)
+	}
+	assertSelectors(t, "thanhnhachn content", tn.Content, ".tn-song-meta-line", ".tn-song-lyrics")
+	assertSelectors(t, "thanhnhachn exclude", tn.Exclude, "h2")
+	if len(tn.Title) != 1 || tn.Title[0].String() != ".tn-song-heading h1" {
+		t.Fatalf("thanhnhachn title rules = %v; want [.tn-song-heading h1]", tn.Title)
+	}
+	if len(tn.Assets) != 1 || len(tn.AssetHosts) != 1 || tn.AssetHosts[0] != config.DriveOrigin {
+		t.Fatalf("thanhnhachn assets = %d, hosts = %v; want 1 rule and the Drive host", len(tn.Assets), tn.AssetHosts)
+	}
+	score := tn.Assets[0]
+	if score.Type != config.AssetTypePDF || score.Tag != "iframe" || !score.Drive || len(score.Within) != 1 || score.Within[0].String() != ".tn-song-score" {
+		t.Fatalf("thanhnhachn asset rule = %+v; want pdf iframe drive within .tn-song-score", score)
 	}
 
 	if len(tc.Seeds) != 7 {
@@ -229,6 +255,27 @@ func TestRealSourcesConfig(t *testing.T) {
 	for _, c := range mthienCases {
 		if got := linkRules(mt).Classify(mthienOrigin + c.path); got != c.want {
 			t.Errorf("mthien %s classified as %v, want %v", c.path, got, c.want)
+		}
+	}
+
+	thanhnhachnCases := []struct {
+		path string
+		want LinkClass
+	}{
+		{"/thu-vien/thanhca/vui-vao-nha-chua", LinkPage},
+		{"/thu-vien/dapca/thanh-vinh-115-chen-chuc-tung-2", LinkPage},
+		{"/thu-vien/alleluia/alleluia-chua-nhat-3-mua-vong", LinkPage},
+		{"/thu-vien/goiytc/le-thanh-hoa-cong-an-viec-lam-mung-3-tet", LinkNone},
+		{"/thu-vien/post/chua-nhat-iii-thuong-nien-nam-c-giai-nghia-va-hat-mau-thanh-vinh-18-19", LinkNone},
+		{"/thu-vien/tailieu/sach-le-roma", LinkNone},
+		{"/thu-vien/trongken/offertoire-o-sanctissima", LinkNone},
+		{"/tac-gia/the-thong", LinkNone},
+		{"/chuyen-muc/thanhca", LinkNone},
+		{"/thu-vien", LinkNone},
+	}
+	for _, c := range thanhnhachnCases {
+		if got := linkRules(tn).Classify(thanhnhachnOrigin + c.path); got != c.want {
+			t.Errorf("thanhnhachn %s classified as %v, want %v", c.path, got, c.want)
 		}
 	}
 }

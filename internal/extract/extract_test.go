@@ -434,7 +434,7 @@ func sourceRules(t *testing.T, id, base string) extract.Rules {
 				t.Fatal(err)
 			}
 			return extract.Rules{Content: src.Content, Exclude: src.Exclude, Title: src.Title,
-				Assets: src.Assets, AssetHosts: src.AssetHosts, Base: u}
+				Assets: src.Assets, AssetHosts: src.AssetHosts, Base: u, StreamedSegments: src.StreamedSegments}
 		}
 	}
 	t.Fatalf("source %q not in config", id)
@@ -709,4 +709,113 @@ func TestExtractMthienSong(t *testing.T) {
 		}
 	}
 	checkAssets(t, page.Assets, []wantAsset{{mthienPDF, "pdf", mthienPDFLabel}})
+}
+
+const (
+	thanhnhachnFixture = "thanhnhachn-song.html"
+	thanhnhachnBase    = "https://thanhnhactgphanoi.org/thu-vien/thanhca/vui-vao-nha-chua"
+	thanhnhachnTitle   = "Vui vào nhà Chúa"
+	thanhnhachnDrive   = "https://drive.google.com/uc?export=download&id=1McTkmfoWRVMmGb6KXc3JIKuw5lOUtivE"
+)
+
+func TestExtractThanhnhachnSong(t *testing.T) {
+	rules := sourceRules(t, "thanhnhachn", thanhnhachnBase)
+	page, err := extract.ExtractAll(fixture(t, thanhnhachnFixture), rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Title != thanhnhachnTitle || page.Fallback || page.TitleFallback {
+		t.Fatalf("Title = %q, Fallback = %v, TitleFallback = %v; want %q and no fallbacks", page.Title, page.Fallback, page.TitleFallback, thanhnhachnTitle)
+	}
+	for _, want := range []string{"Thế Thông", "GP. Xuân Lộc - 18.08.2018", "Vui là vui dường nào khi thiên hạ bảo tôi", "ĐK: Mừng vui thay nào ta tiến vào"} {
+		if !strings.Contains(page.Text, want) {
+			t.Errorf("Text = %q; want it to contain %q", page.Text, want)
+		}
+	}
+	for _, dropped := range []string{"Lời bài hát", "Bài tương tự", "Niềm vui Giáng Sinh", "Tệp và liên kết", "Đang tải", "Bỏ qua điều hướng", "Nhập Lễ", "Thư viện Ủy ban"} {
+		if strings.Contains(page.Text, dropped) {
+			t.Errorf("Text = %q; want it without %q", page.Text, dropped)
+		}
+	}
+	checkAssets(t, page.Assets, []wantAsset{{thanhnhachnDrive, "pdf", ""}})
+}
+
+func TestExtractThanhnhachnSongNeedsStreamedSegments(t *testing.T) {
+	rules := sourceRules(t, "thanhnhachn", thanhnhachnBase)
+	rules.StreamedSegments = false
+	page, err := extract.ExtractAll(fixture(t, thanhnhachnFixture), rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !page.Fallback || !page.TitleFallback {
+		t.Fatalf("Fallback = %v, TitleFallback = %v; want both true without streamed_segments", page.Fallback, page.TitleFallback)
+	}
+}
+
+type segmentCase struct {
+	name     string
+	html     string
+	streamed bool
+	title    string   // expected Title when set
+	fallback bool     // expected Fallback
+	wantText []string // Text must contain each
+	noText   []string // Text must not contain each
+}
+
+func TestExtractStreamedSegments(t *testing.T) {
+	const (
+		head    = `<html><head><title>p</title></head><body>`
+		tail    = `</body></html>`
+		segment = `<div hidden id="S:2"><h1>T</h1><div class="c">lyric</div></div>`
+	)
+	cases := []segmentCase{
+		{name: "segment read as visible", html: head + segment + tail, streamed: true, title: "T", wantText: []string{"lyric"}},
+		{name: "segment skipped without flag", html: head + segment + tail, streamed: false, fallback: true, noText: []string{"lyric"}},
+		{name: "other hidden id stays hidden", html: head + `<div hidden id="other"><h1>T</h1><div class="c">lyric</div></div>` + tail, streamed: true, fallback: true, noText: []string{"lyric"}},
+		{name: "S:x id stays hidden", html: head + `<div hidden id="S:x"><h1>T</h1><div class="c">lyric</div></div>` + tail, streamed: true, fallback: true, noText: []string{"lyric"}},
+		{name: "id must start at S", html: head + `<div hidden id="xS:2"><h1>T</h1><div class="c">lyric</div></div>` + tail, streamed: true, fallback: true, noText: []string{"lyric"}},
+		{name: "section is not a segment", html: head + `<section hidden id="S:2"><h1>T</h1><div class="c">lyric</div></section>` + tail, streamed: true, fallback: true, noText: []string{"lyric"}},
+		{name: "aria-hidden segment stays hidden", html: head + `<div hidden id="S:2" aria-hidden="true"><h1>T</h1><div class="c">lyric</div></div>` + tail, streamed: true, fallback: true, noText: []string{"lyric"}},
+		{name: "hidden element inside segment stays hidden", html: head + `<div hidden id="S:2"><h1>T</h1><div class="c">keep<p hidden>drop</p></div></div>` + tail, streamed: true, title: "T", wantText: []string{"keep"}, noText: []string{"drop"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rules := extract.Rules{Content: sels(t, ".c"), Title: paths(t, "h1"), Base: mustURL(t, thanhnhachnBase), StreamedSegments: c.streamed}
+			page, err := extract.ExtractAll(strings.NewReader(c.html), rules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if page.Fallback != c.fallback {
+				t.Errorf("Fallback = %v; want %v", page.Fallback, c.fallback)
+			}
+			if c.title != "" && (page.Title != c.title || page.TitleFallback) {
+				t.Errorf("Title = %q, TitleFallback = %v; want %q", page.Title, page.TitleFallback, c.title)
+			}
+			for _, want := range c.wantText {
+				if !strings.Contains(page.Text, want) {
+					t.Errorf("Text = %q; want it to contain %q", page.Text, want)
+				}
+			}
+			for _, dropped := range c.noText {
+				if strings.Contains(page.Text, dropped) {
+					t.Errorf("Text = %q; want it without %q", page.Text, dropped)
+				}
+			}
+		})
+	}
+}
+
+func TestExtractStreamedSegmentAsset(t *testing.T) {
+	const page = `<html><head><title>p</title></head><body><div hidden id="S:0"><h1>T</h1>` +
+		`<div class="s"><iframe src="https://drive.google.com/file/d/ABC_123/preview"></iframe></div></div></body></html>`
+	rules := extract.Rules{Content: sels(t, ".s"), Title: paths(t, "h1"), AssetHosts: []string{config.DriveOrigin},
+		Base: mustURL(t, thanhnhachnBase), StreamedSegments: true,
+		Assets: []config.AssetRule{{Type: config.AssetTypePDF, Tag: "iframe", Within: paths(t, ".s"),
+			URL: regexp.MustCompile(`^https://drive\.google\.com/file/d/[A-Za-z0-9_-]+/preview`), Drive: true}}}
+	checkAssets(t, extractAssets(t, page, rules), []wantAsset{{"https://drive.google.com/uc?export=download&id=ABC_123", "pdf", ""}})
+
+	rules.StreamedSegments = false
+	if got := extractAssets(t, page, rules); len(got) != 0 {
+		t.Fatalf("assets without streamed_segments = %+v; want none", got)
+	}
 }

@@ -82,6 +82,22 @@
       "assets": [
         {"type": "pdf", "tag": "a", "within": [".hymn-actions"], "url": "^https://www\\.mthien\\.com/music_sheets/church/pdf/[A-Za-z0-9_.-]+\\.pdf$"}
       ]
+    },
+    {
+      "id": "thanhnhachn",
+      "origin": "https://thanhnhactgphanoi.org",
+      "lyric_mode": "text",
+      "user_agent": "msearch/0.1",
+      "sitemap_urls": ["https://thanhnhactgphanoi.org/sitemap.xml"],
+      "pages": "^/thu-vien/(thanhca|dapca|alleluia)/[a-z0-9]+(-[a-z0-9]+)*$",
+      "content": [".tn-song-meta-line", ".tn-song-lyrics"],
+      "exclude": ["h2"],
+      "title": [".tn-song-heading h1"],
+      "streamed_segments": true,
+      "asset_hosts": ["https://drive.google.com"],
+      "assets": [
+        {"type": "pdf", "tag": "iframe", "within": [".tn-song-score"], "url": "^https://drive\\.google\\.com/file/d/[A-Za-z0-9_-]+/preview", "drive": true}
+      ]
     }
   ]
 }

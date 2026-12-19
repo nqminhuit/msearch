@@ -71,6 +71,7 @@ type LiveSource struct {
 	AssetHosts       []string
 	MaxPages         int // most hymn URLs kept in state; 0 means no cap
 	JSONLD           bool
+	StreamedSegments bool
 }
 
 type LiveConfig struct {
@@ -774,7 +775,8 @@ func (r *liveRun) saveHymn(ctx context.Context, s *liveSource, id, failures int6
 		return parserFailure(id, err)
 	}
 	page, err := extract.ExtractAll(rd, extract.Rules{Content: s.Content, Exclude: s.Exclude, Title: s.Title,
-		Assets: s.Assets, AssetHosts: s.AssetHosts, Base: base, JSONLD: s.JSONLD})
+		Assets: s.Assets, AssetHosts: s.AssetHosts, Base: base, JSONLD: s.JSONLD,
+		StreamedSegments: s.StreamedSegments})
 	if err != nil {
 		return parserFailure(id, err)
 	}
