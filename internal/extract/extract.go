@@ -47,6 +47,8 @@ type Rules struct {
 	Base             *url.URL // the page's final URL, for resolving links and the source origin
 	// JSONLD reads lyrics and "json-ld" asset rules from the page's MusicComposition JSON-LD.
 	JSONLD bool
+	// StreamedSegments treats Next.js streaming segments (div[hidden]#S:n) as visible.
+	StreamedSegments bool
 }
 
 const (
@@ -75,7 +77,12 @@ func ExtractAll(r io.Reader, rules Rules) (Page, error) {
 	if err != nil {
 		return Page{}, fmt.Errorf("extract: parse page: %w", err)
 	}
-	skipped := func(n *html.Node) bool { return alwaysSkipped(n) || matchesAny(rules.Exclude, n) }
+	skipped := func(n *html.Node) bool {
+		if rules.StreamedSegments && streamedSegment(n) {
+			return matchesAny(rules.Exclude, n)
+		}
+		return alwaysSkipped(n) || matchesAny(rules.Exclude, n)
+	}
 	page, err := pageText(doc, rules.Content, rules.Title, skipped)
 	if err != nil {
 		return Page{}, err
@@ -187,6 +194,23 @@ func alwaysSkipped(n *html.Node) bool {
 	_, hidden := attr(n, "hidden")
 	aria, _ := attr(n, "aria-hidden")
 	return hidden || strings.EqualFold(strings.TrimSpace(aria), "true")
+}
+
+var streamSegmentID = regexp.MustCompile(`^S:[0-9]+$`)
+
+// streamedSegment reports a Next.js streaming-SSR segment: div[hidden] with id S:<n> and no aria-hidden.
+func streamedSegment(n *html.Node) bool {
+	if n.Type != html.ElementNode || n.Namespace != "" || n.Data != "div" {
+		return false
+	}
+	if _, hidden := attr(n, "hidden"); !hidden {
+		return false
+	}
+	if aria, _ := attr(n, "aria-hidden"); strings.EqualFold(strings.TrimSpace(aria), "true") {
+		return false
+	}
+	id, _ := attr(n, "id")
+	return streamSegmentID.MatchString(id)
 }
 
 // boilerplate lists page chrome dropped only when no content selector applies.

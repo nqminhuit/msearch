@@ -105,6 +105,8 @@ type Source struct {
 	AssetHosts []string    `json:"asset_hosts,omitempty"`
 	// JSONLD reads lyrics and asset links from the page's JSON-LD MusicComposition.
 	JSONLD bool `json:"json_ld,omitempty"`
+	// StreamedSegments reads hidden streaming-SSR segments `<div hidden id="S:n">` as visible.
+	StreamedSegments bool `json:"streamed_segments,omitempty"`
 }
 
 type assetRuleJSON struct {
@@ -459,23 +461,24 @@ func decodeSource(raw json.RawMessage) (Source, error) {
 	var seeds, sitemapURLs, content, exclude, title, assetHosts *[]string
 	var assets *[]json.RawMessage
 	err := decodeObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
-		"id":           &src.ID,
-		"origin":       &src.Origin,
-		"lyric_mode":   &src.LyricMode,
-		"user_agent":   &userAgent,
-		"seeds":        &seeds,
-		"sitemaps":     &sitemaps,
-		"sitemap_urls": &sitemapURLs,
-		"follow":       &follow,
-		"pages":        &pages,
-		"skip":         &skip,
-		"max_pages":    &maxPages,
-		"content":      &content,
-		"exclude":      &exclude,
-		"title":        &title,
-		"assets":       &assets,
-		"asset_hosts":  &assetHosts,
-		"json_ld":      &src.JSONLD,
+		"id":                &src.ID,
+		"origin":            &src.Origin,
+		"lyric_mode":        &src.LyricMode,
+		"user_agent":        &userAgent,
+		"seeds":             &seeds,
+		"sitemaps":          &sitemaps,
+		"sitemap_urls":      &sitemapURLs,
+		"follow":            &follow,
+		"pages":             &pages,
+		"skip":              &skip,
+		"max_pages":         &maxPages,
+		"content":           &content,
+		"exclude":           &exclude,
+		"title":             &title,
+		"assets":            &assets,
+		"asset_hosts":       &assetHosts,
+		"json_ld":           &src.JSONLD,
+		"streamed_segments": &src.StreamedSegments,
 	})
 	if err != nil {
 		return Source{}, err
